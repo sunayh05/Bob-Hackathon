@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from enum import StrEnum
+from math import isfinite
 
 
 class Gesture(StrEnum):
@@ -11,15 +12,32 @@ class Gesture(StrEnum):
     LONG_BLINK = "long_blink"
     WINK_LEFT = "wink_left"
     WINK_RIGHT = "wink_right"
+    VERY_LONG_BLINK = "very_long_blink"
+    PAUSE_TRACKING = "pause_tracking"
 
 
 @dataclass(frozen=True)
 class BlinkThresholds:
+    """Duration thresholds in seconds; overlapping closures override the legacy bilateral window."""
+
     close_score: float = 0.65
     open_score: float = 0.40
     long_blink_seconds: float = 0.45
     wink_min_seconds: float = 0.12
     bilateral_window_seconds: float = 0.10
+    very_long_blink_seconds: float = 1.5
+    pause_seconds: float = 3.0
+
+    def __post_init__(self) -> None:
+        values = vars(self).values()
+        if not all(isfinite(value) for value in values):
+            raise ValueError("blink thresholds must be finite")
+        if not 0 <= self.open_score < self.close_score <= 1:
+            raise ValueError("blink scores must satisfy 0 <= open < close <= 1")
+        if not 0 < self.long_blink_seconds < self.very_long_blink_seconds < self.pause_seconds:
+            raise ValueError("blink durations must satisfy 0 < long < very long < pause")
+        if self.wink_min_seconds < 0 or self.bilateral_window_seconds < 0:
+            raise ValueError("wink and bilateral windows must be non-negative")
 
 
 class BlinkDetector:
@@ -31,6 +49,11 @@ class BlinkDetector:
         self._closed_since: dict[str, float | None] = {"left": None, "right": None}
         self._bilateral_start: float | None = None
         self._last_timestamp: float | None = None
+        self._pause_emitted = False
+
+    def reset(self) -> None:
+        """Discard a partial gesture after tracking loss or a safety transition."""
+        self.__init__(self.thresholds)
 
     def update(
         self,
@@ -39,6 +62,10 @@ class BlinkDetector:
         timestamp: float,
     ) -> tuple[Gesture, ...]:
         """Return completed gestures; timestamps are monotonic seconds."""
+        if not all(isfinite(value) for value in (eye_blink_left, eye_blink_right, timestamp)):
+            raise ValueError("blink input must be finite")
+        if not 0 <= eye_blink_left <= 1 or not 0 <= eye_blink_right <= 1:
+            raise ValueError("blink scores must be in [0, 1]")
         if self._last_timestamp is not None and timestamp < self._last_timestamp:
             raise ValueError("timestamps must be monotonic")
         self._last_timestamp = timestamp
@@ -57,18 +84,28 @@ class BlinkDetector:
                 self._closed_since[side] = None
 
         starts = [value for value in self._closed_since.values() if value is not None]
-        if (
-            len(starts) == 2
-            and abs(starts[0] - starts[1]) <= self.thresholds.bilateral_window_seconds
-        ):
+        if len(starts) == 2:
             if self._bilateral_start is None:
                 self._bilateral_start = min(starts)
 
         events: list[Gesture] = []
         if self._bilateral_start is not None:
+            duration = timestamp - self._bilateral_start
+            if (
+                all(self._closed.values())
+                and duration >= self.thresholds.pause_seconds
+                and not self._pause_emitted
+            ):
+                self._pause_emitted = True
+                return (Gesture.PAUSE_TRACKING,)
             if not any(self._closed.values()):
-                duration = timestamp - self._bilateral_start
-                if duration >= self.thresholds.long_blink_seconds:
+                if self._pause_emitted:
+                    self._pause_emitted = False
+                elif duration >= self.thresholds.pause_seconds:
+                    events.append(Gesture.PAUSE_TRACKING)
+                elif duration >= self.thresholds.very_long_blink_seconds:
+                    events.append(Gesture.VERY_LONG_BLINK)
+                elif duration >= self.thresholds.long_blink_seconds:
                     events.append(Gesture.LONG_BLINK)
                 else:
                     events.append(Gesture.BLINK)

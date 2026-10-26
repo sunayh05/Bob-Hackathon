@@ -19,3 +19,13 @@ Do not download `face_landmarker.task` in normal CI. The tracker has no-model im
 ## Limits
 
 CI can verify pure gesture logic, gaze math, JSON serialization, imports, lint, formatting, and static types. It cannot establish live camera availability, actual gaze accuracy, OpenCV window behavior, or macOS Camera and Accessibility permissions. Those require a human on a Mac. The first iteration should stop at these three software jobs; do not add deployment, model downloads, or hardware-dependent tests yet.
+
+The daemon extends the headless test job with state transitions, dwell/freeze
+arbitration, calibration fallback, accuracy scoring, and Unix-socket round trips
+using fake cursor/voice adapters. Use short isolated temporary socket paths to
+stay below macOS AF_UNIX path limits. Tests never import the live tracker or open
+the camera, display, microphone, or model. The global F8 reader is tested through
+an injected key-state function; real focus-independent key detection, Input
+Monitoring, Accessibility injection, and Retina coordinate alignment remain
+manual gates. Optional voice dependencies are owned by the voice workstream;
+the daemon itself needs no extra packages or hardware CI job.

@@ -47,3 +47,10 @@ class PyAutoGuiCursor:
         else:
             assert self._pyautogui is not None
             self._pyautogui.rightClick()
+
+    def scroll(self, dy: int) -> None:
+        if self.dry_run:
+            print(f"DRY RUN scroll({dy})")
+        else:
+            assert self._pyautogui is not None
+            self._pyautogui.scroll(dy)

@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "hands-free-bob": {
+      "command": "uv",
+      "args": ["run", "python", "-m", "mcp_server"],
+      "alwaysAllow": ["get_state"],
+      "disabled": false
+    }
+  }
+}

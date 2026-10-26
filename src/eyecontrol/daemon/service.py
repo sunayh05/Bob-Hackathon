@@ -1,0 +1,267 @@
+"""Bounded action worker; camera frames never wait for OS or voice operations."""
+
+from dataclasses import dataclass, field
+from math import isfinite
+from queue import Empty, Full, Queue
+from threading import Event, Lock, Thread
+from time import monotonic
+from typing import Any, Protocol
+
+from eyecontrol.actions.cursor import Cursor
+from eyecontrol.daemon.core import Action, DaemonCore, Mode
+from eyecontrol.daemon.motion import Point
+
+
+class VoiceController(Protocol):
+    """Hooks run serially on the action worker, never on the camera thread."""
+
+    def start(self) -> None: ...
+    def stop(self) -> None: ...
+    def type_text(self, text: str) -> None: ...
+
+
+class NoOpVoiceController:
+    """No recording, speech recognition, or typing; replace through dependency injection."""
+
+    def start(self) -> None:
+        pass
+
+    def stop(self) -> None:
+        pass
+
+    def type_text(self, text: str) -> None:
+        pass
+
+
+class DaemonCursor(Cursor, Protocol):
+    def scroll(self, dy: int) -> None: ...
+
+
+@dataclass
+class _Job:
+    actions: tuple[Action, ...]
+    generation: int
+    created: float
+    from_gaze: bool = False
+    done: Event = field(default_factory=Event)
+    cancelled: bool = False
+    error: str | None = None
+
+
+class DaemonService:
+    """Share pure state under a short lock; perform side effects outside that lock.
+
+    Pause cannot interrupt an OS call already in progress. It invalidates every
+    queued input action; the worker rechecks safety before each individual call.
+    """
+
+    def __init__(
+        self,
+        core: DaemonCore,
+        cursor: DaemonCursor,
+        voice: VoiceController | None = None,
+        queue_size: int = 64,
+        request_timeout: float = 2.0,
+    ) -> None:
+        self.core, self.cursor = core, cursor
+        self.voice = voice or NoOpVoiceController()
+        self.request_timeout = request_timeout
+        self._lock = Lock()
+        self._jobs: Queue[_Job] = Queue(maxsize=queue_size)
+        self._latest_move: _Job | None = None
+        self._closed = Event()
+        self.last_error: str | None = None
+        self._worker = Thread(target=self._work, name="bob-actions", daemon=True)
+
+    def start(self) -> None:
+        self._worker.start()
+
+    def snapshot(self) -> dict[str, Any]:
+        with self._lock:
+            return dict(
+                self.core.state(),
+                dwell_progress=self.core.dwell.progress,
+                blink_state=self.core.blink_state,
+                frozen=self.core.motion.frozen,
+                last_error=self.last_error,
+            )
+
+    def frame(self, gaze: Point | None, scores: tuple[float, float] | None, now: float) -> None:
+        with self._lock:
+            actions = self.core.frame(gaze, scores, now)
+            if not actions:
+                return
+            job = _Job(actions, self.core.generation, now, from_gaze=True)
+            if len(actions) == 1 and actions[0].method == "move_to":
+                self._latest_move = job
+                return
+            self._latest_move = None
+            try:
+                self._jobs.put_nowait(job)
+            except Full:
+                self.last_error = "Action queue full; paused for safety"
+                self.core.transition("pause", now)
+
+    def toggle_pause(self) -> None:
+        with self._lock:
+            method = "resume" if self.core.machine.mode == Mode.PAUSED else "pause"
+            self.core.transition(method, monotonic())
+            self._latest_move = None
+
+    def request(self, method: str, params: dict[str, Any]) -> object:
+        if self._closed.is_set():
+            raise ValueError("daemon is stopping")
+        arguments = self._validate(method, params)
+        with self._lock:
+            if method == "get_state":
+                return self.core.state()
+            if method == "set_dwell_time":
+                self.core.dwell.seconds = float(arguments[0])
+                self.core.dwell.suppress(monotonic())
+                return True
+            if method in {"pause", "resume", "start_listening", "stop_listening"}:
+                if method == "start_listening" and self.core.machine.mode == Mode.PAUSED:
+                    raise ValueError("daemon is paused; resume first")
+                self.core.transition(method, monotonic())
+                self._latest_move = None
+                if method in {"pause", "resume"}:
+                    return True
+                actions = (Action(method),)
+            else:
+                if self.core.machine.mode == Mode.PAUSED:
+                    raise ValueError("daemon is paused; input refused")
+                if method in {"move_to", "click", "right_click", "scroll"}:
+                    if self.core.machine.mode != Mode.CURSOR:
+                        raise ValueError("cursor input is disabled while listening")
+                self.core.suppress_clicks(monotonic())
+                self.core.generation += 1
+                self._latest_move = None
+                actions = (Action(method, arguments),)
+            job = _Job(actions, self.core.generation, monotonic())
+            try:
+                self._jobs.put_nowait(job)
+            except Full as error:
+                self.core.transition("pause", monotonic())
+                raise ValueError("action queue full; daemon paused") from error
+        if not job.done.wait(self.request_timeout):
+            job.cancelled = True
+            raise ValueError(
+                "action timed out; queued action cancelled, in-flight action may finish"
+            )
+        if job.error:
+            raise ValueError(job.error)
+        return True
+
+    def _validate(self, method: str, params: dict[str, Any]) -> tuple[Any, ...]:
+        fields = {
+            "get_state": (),
+            "move_to": ("x", "y"),
+            "click": (),
+            "right_click": (),
+            "scroll": ("dy",),
+            "type_text": ("text",),
+            "start_listening": (),
+            "stop_listening": (),
+            "pause": (),
+            "resume": (),
+            "set_dwell_time": ("seconds",),
+        }
+        if method not in fields:
+            raise ValueError(f"unknown method: {method}")
+        if set(params) != set(fields[method]):
+            raise ValueError(f"{method} requires exactly {fields[method]}")
+        values = tuple(params[name] for name in fields[method])
+        if method == "type_text":
+            if not isinstance(values[0], str) or len(values[0]) > 4096:
+                raise ValueError("text must be a string of at most 4096 characters")
+        elif values:
+            if not all(type(value) in (int, float) and isfinite(value) for value in values):
+                raise ValueError("numeric parameters must be finite numbers, not booleans")
+            if method == "move_to":
+                if not (
+                    0 <= values[0] < self.core.motion.width
+                    and 0 <= values[1] < self.core.motion.height
+                ):
+                    raise ValueError("coordinates outside primary screen bounds")
+                return tuple(int(value) for value in values)
+            if method == "scroll" and (type(values[0]) is not int or abs(values[0]) > 1000):
+                raise ValueError("dy must be an integer in [-1000, 1000]")
+            if method == "set_dwell_time" and not 0.2 <= values[0] <= 10:
+                raise ValueError("seconds must be in [0.2, 10]")
+        return values
+
+    def _work(self) -> None:
+        listening = False
+        while not self._closed.is_set():
+            try:
+                with self._lock:
+                    wanted = self.core.machine.mode == Mode.LISTENING
+                if listening != wanted:
+                    if wanted:
+                        self.voice.start()
+                    else:
+                        self.voice.stop()
+                    listening = wanted
+                try:
+                    job = self._jobs.get(timeout=0.02)
+                except Empty:
+                    with self._lock:
+                        job, self._latest_move = self._latest_move, None
+                    if job is None:
+                        continue
+                try:
+                    for action in job.actions:
+                        with self._lock:
+                            valid = (
+                                job.generation == self.core.generation
+                                and self.core.machine.mode != Mode.PAUSED
+                            )
+                            if action.method == "stop_listening":
+                                valid = True
+                            if job.from_gaze and monotonic() - job.created > 0.3:
+                                valid = False
+                        if job.cancelled or not valid:
+                            raise ValueError("action cancelled by state change or stale tracking")
+                        if action.method == "start_listening":
+                            if not listening:
+                                self.voice.start()
+                                listening = True
+                        elif action.method == "stop_listening":
+                            if listening:
+                                self.voice.stop()
+                                listening = False
+                        elif action.method == "type_text":
+                            self.voice.type_text(str(action.args[0]))
+                        elif action.method == "move_to":
+                            self.cursor.move_to(int(action.args[0]), int(action.args[1]))
+                        elif action.method == "click":
+                            self.cursor.click()
+                        elif action.method == "right_click":
+                            self.cursor.right_click()
+                        elif action.method == "scroll":
+                            self.cursor.scroll(int(action.args[0]))
+                except Exception as error:
+                    job.error = str(error)
+                    if not isinstance(error, ValueError):
+                        with self._lock:
+                            self.last_error = f"Action backend failed: {error}"
+                            self.core.transition("pause", monotonic())
+                        raise
+                finally:
+                    job.done.set()
+            except Exception as error:
+                with self._lock:
+                    self.last_error = f"Action backend failed: {error}"
+                    self.core.transition("pause", monotonic())
+                self._closed.wait(0.05)
+        try:
+            self.voice.stop()
+        except Exception as error:
+            self.last_error = f"Voice shutdown failed: {error}"
+
+    def close(self) -> None:
+        with self._lock:
+            self.core.transition("pause", monotonic())
+        self._closed.set()
+        if self._worker.is_alive():
+            self._worker.join(timeout=self.request_timeout)

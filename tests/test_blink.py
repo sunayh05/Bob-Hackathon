@@ -35,3 +35,41 @@ def test_timestamps_must_be_monotonic() -> None:
         assert "monotonic" in str(error)
     else:
         raise AssertionError("expected non-monotonic timestamp to fail")
+
+
+def test_staggered_overlapping_closures_are_one_blink() -> None:
+    detector = BlinkDetector()
+    detector.update(0.0, 0.0, 0.0)
+    detector.update(0.9, 0.0, 0.1)
+    detector.update(0.9, 0.9, 0.25)
+    assert detector.update(0.0, 0.9, 0.6) == ()
+    assert detector.update(0.0, 0.0, 0.65) == (Gesture.LONG_BLINK,)
+
+
+def test_very_long_blink_is_not_a_click() -> None:
+    detector = BlinkDetector()
+    detector.update(0.9, 0.9, 0.0)
+    assert detector.update(0.9, 0.9, 1.5) == ()
+    assert detector.update(0.0, 0.0, 1.6) == (Gesture.VERY_LONG_BLINK,)
+
+
+def test_pause_fires_during_hold_once_without_release_click() -> None:
+    detector = BlinkDetector()
+    detector.update(0.9, 0.9, 0.0)
+    assert detector.update(0.9, 0.9, 3.1) == (Gesture.PAUSE_TRACKING,)
+    assert detector.update(0.9, 0.9, 3.5) == ()
+    assert detector.update(0.0, 0.0, 3.6) == ()
+
+
+def test_reset_discards_incomplete_blink() -> None:
+    detector = BlinkDetector()
+    detector.update(0.9, 0.9, 0.0)
+    detector.reset()
+    assert detector.update(0.0, 0.0, 1.0) == ()
+
+
+def test_pause_threshold_crossed_on_release() -> None:
+    detector = BlinkDetector()
+    detector.update(0.9, 0.9, 0.0)
+    assert detector.update(0.9, 0.9, 2.99) == ()
+    assert detector.update(0.0, 0.0, 3.02) == (Gesture.PAUSE_TRACKING,)

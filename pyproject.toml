@@ -10,9 +10,18 @@ readme = "README.md"
 requires-python = ">=3.12,<3.13"
 dependencies = [
     "mediapipe>=0.10.21",
+    "mcp>=1.28,<2",
     "numpy>=1.26,<3",
     "opencv-contrib-python>=4.10",
     "pyautogui>=0.9.54",
+]
+
+[project.optional-dependencies]
+voice = [
+    "faster-whisper>=1.2.1,<2",
+    "sounddevice>=0.5.6,<0.6",
+    "pyobjc-framework-Cocoa>=11",
+    "pyobjc-framework-Quartz>=11",
 ]
 
 [dependency-groups]
@@ -24,7 +33,7 @@ dev = [
 ]
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/eyecontrol"]
+packages = ["src/eyecontrol", "src/mcp_server"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

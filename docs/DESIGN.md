@@ -239,3 +239,46 @@ Honest summary: a good shot at a placement if the demo works reliably and the Bo
 ## Spike findings
 
 The Face Landmarker Tasks Python API currently supports VIDEO mode, optional blendshape output, and 478 face/iris landmarks; the specified model URL responds successfully. The blink, filter, and regression paths are implemented with camera-free tests. Live webcam behavior and macOS input permissions remain unverified, and gaze accuracy has not been measured on a person or display.
+
+Daemon follow-up (2026-10-26): the human subsequently confirmed live eye/head
+tracking in the earlier spikes. The combined daemon now keeps camera/GUI work on
+the main thread, with a local NDJSON socket, bounded action worker, pluggable no-op
+voice hooks, dwell, deliberate/wink clicks, listening/pause gestures, and delayed
+blink-safe gaze stabilization. Staggered overlapping eye closures reproduced the
+two-wink bug in a synthetic test and were corrected to one bilateral gesture.
+The three-second pause gesture is a concrete choice for the previously unspecified
+pause gesture; left wink remains reserved. Optional snapping uses supplied target
+coordinates, not application-control discovery. The preview ring replaces a
+standalone overlay for this spike. No voice or MCP implementation was changed.
+
+Real gaze accuracy and the daemon's blink-freeze/global-hotkey behavior remain
+unverified live. `docs/ACCURACY.md` describes the random-target measurement mode;
+no numbers are claimed until a human completes it. The wire contract is documented
+in README; `get_state` retains the agreed fields and reports missing calibration.
+
+Voice findings (2026-10-26): the independently implemented
+[`eyecontrol.voice`](../src/eyecontrol/voice/README.md) exports the agreed
+`VoiceController` protocol, `TextTyper`, and an injectable push-to-talk controller.
+The factory uses sounddevice at 16 kHz mono and faster-whisper tiny.en CPU/int8,
+with offline-only model loading after an explicit installation download. Audio
+stays in memory in normal capture; only an explicitly requested synthetic
+benchmark writes temporary generated audio, which it deletes.
+
+All three STT candidates installed on Python 3.12 arm64 / M4 Max. On approximately
+2.70 seconds of synthetic speech, faster-whisper warm transcription was
+0.114–0.116 s (first production-adapter call 0.582–0.691 s); MLX tiny was about
+0.021 s warm; Vosk small English was 0.402–0.412 s for full-batch finalization.
+These exclude capture shutdown and are not live end-of-speech measurements.
+Fresh faster-whisper construction including imports took 6.964–9.280 s, so
+construct before gestures. MLX was faster warm but brought a substantially
+larger research dependency environment; the transcriber protocol leaves room
+for it later without adding an unused fallback now.
+
+Prefix/direct-command routing is pure and local. Commands are callbacks only,
+not Bob execution. Default dictation typing uses Quartz Unicode events rather
+than pyautogui or clipboard mutation. A separately selectable AppKit paste
+backend preserves clipboard formats, with documented paste-completion races.
+Native Unicode event payload roundtrip succeeded without posting input; live
+microphone, TextEdit typing, and dictation accuracy remain unverified. Final
+shared-tree validation passed 95 tests (44 voice-owned), Ruff, and Pyright.
+No daemon file was edited by the voice implementation.
