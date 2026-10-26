@@ -2,10 +2,10 @@
 
 ## Status
 
-**Real gaze accuracy: not measured.** The human confirmed live eye and head
-tracking in Spikes 0/1. That does not establish pixel accuracy, target hit rate,
-or the combined daemon's blink-freeze performance. No live camera or permission
-approval was attempted for the daemon implementation.
+**Real gaze accuracy: not measured.** Earlier Spike 0/1 runs reported live eye
+and head tracking. That does not establish pixel accuracy, target hit rate, or
+the combined daemon's blink-freeze performance. Live camera and permission
+behavior for the combined daemon remain unverified.
 
 ## Manual Protocol
 
@@ -53,6 +53,17 @@ global F8 stop behavior have been verified on a safe desktop.
 
 **Blink freeze live outcome: not verified.** Synthetic tests show a buffered iris
 jump is discarded and the stable click position is retained through closure and
-recovery. Blink thresholds remain untuned: close/open 0.65/0.40; long 0.45 s;
+recovery. Blink close/open defaults are now 0.50/0.30 after the presenter
+reported successful recording toggles with these settings; the former
+0.65/0.40 missed their sustained closures. This is user-reported live evidence,
+not an automated hardware test or a measured false-positive rate. Long 0.45 s;
 very long 1.5 s; pause 3 s; wink minimum 0.12 s. Cursor freeze uses 0.45/0.25
 hysteresis, 80 ms pre-blink delay, and 150 ms recovery.
+
+## Final software validation
+
+The integration hardening validation passed Ruff lint and formatting, Pyright,
+the lock check, and 117 pytest tests on macOS arm64 / Python 3.12.15. These
+tests use synthetic inputs and fakes; they are not gaze-accuracy measurements
+and do not verify a live camera, microphone, Bob Shell, or macOS input
+permissions. No accuracy numbers are claimed from this run.

@@ -20,8 +20,8 @@ dependencies = [
 voice = [
     "faster-whisper>=1.2.1,<2",
     "sounddevice>=0.5.6,<0.6",
-    "pyobjc-framework-Cocoa>=11",
-    "pyobjc-framework-Quartz>=11",
+    "pyobjc-framework-Cocoa>=11; sys_platform == 'darwin'",
+    "pyobjc-framework-Quartz>=11; sys_platform == 'darwin'",
 ]
 
 [dependency-groups]

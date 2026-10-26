@@ -51,6 +51,7 @@ class FakeAudio:
     def __init__(self) -> None:
         self.starts = 0
         self.stops = 0
+        self.cancels = 0
         self.samples = np.array([0.1, 0.2, -0.1], dtype=np.float32)
 
     def start(self) -> None:
@@ -59,6 +60,9 @@ class FakeAudio:
     def stop(self) -> AudioSamples:
         self.stops += 1
         return self.samples
+
+    def cancel(self) -> None:
+        self.cancels += 1
 
 
 def test_controller_dictates_once_and_restarts() -> None:
@@ -95,6 +99,54 @@ def test_command_is_reported_unchanged_but_never_typed() -> None:
     controller.stop()
     typer.type_text.assert_not_called()
     result.assert_called_once_with("Bob, add tests.", "command")
+
+
+def test_cancel_discards_capture_without_transcription_or_typing() -> None:
+    audio, transcriber, typer, result = FakeAudio(), Mock(), Mock(), Mock()
+    controller = PushToTalkVoiceController(
+        result, audio=audio, transcriber=transcriber, typer=typer
+    )
+    controller.start()
+    controller.cancel()
+    controller.cancel()
+    assert audio.cancels == 1
+    transcriber.transcribe.assert_not_called()
+    typer.type_text.assert_not_called()
+    result.assert_not_called()
+
+
+@pytest.mark.parametrize("empty_audio", [True, False])
+def test_voice_status_reports_why_no_result_was_emitted(empty_audio: bool) -> None:
+    audio = FakeAudio()
+    if empty_audio:
+        audio.samples = np.empty(0, dtype=np.float32)
+    transcriber, result = Mock(), Mock()
+    transcriber.transcribe.return_value = ""
+    messages: list[str] = []
+    controller = PushToTalkVoiceController(
+        result, audio=audio, transcriber=transcriber, on_status=messages.append
+    )
+    controller.start()
+    controller.stop()
+    assert messages[0].startswith("Microphone recording")
+    assert messages[-1].startswith("No audio captured" if empty_audio else "No speech recognized")
+    result.assert_not_called()
+
+
+def test_capture_diagnostics_report_duration_and_quiet_input() -> None:
+    audio = FakeAudio()
+    audio.samples = np.zeros(8000, dtype=np.float32)
+    transcriber = Mock()
+    transcriber.transcribe.return_value = ""
+    messages: list[str] = []
+    controller = PushToTalkVoiceController(
+        Mock(), audio=audio, transcriber=transcriber, on_status=messages.append
+    )
+    controller.start()
+    controller.stop()
+    assert "Captured 0.50s; peak 0.0000, RMS 0.0000." in messages
+    assert any(message.startswith("Short recording") for message in messages)
+    assert any(message.startswith("Input below recognition threshold") for message in messages)
 
 
 @pytest.mark.parametrize("empty_audio", [True, False])
@@ -264,6 +316,53 @@ def test_capture_is_16k_mono_and_copies_reused_buffers(monkeypatch: pytest.Monke
     sd.InputStream.return_value.stop.assert_called_once()
     sd.InputStream.return_value.close.assert_called_once()
     assert source.stop().size == 0
+
+
+def test_capture_status_distinguishes_no_samples_audio_and_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sd = Mock()
+    monkeypatch.setitem(sys.modules, "sounddevice", sd)
+    source = SoundDeviceAudioSource()
+    source.start()
+    assert "no microphone samples arriving" in source.capture_status()
+    callback = sd.InputStream.call_args.kwargs["callback"]
+    callback(np.full((1600, 1), 0.25, dtype=np.float32), 1600, None, False)
+    assert "0.1s received; recent peak 0.2500" in source.capture_status()
+    callback(np.zeros((10, 1), dtype=np.float32), 10, None, "input overflow")
+    assert "Capture error" in source.capture_status()
+    source.cancel()
+
+
+@pytest.mark.parametrize("finish", ["stop", "cancel"])
+def test_capture_monitor_is_cleaned_up(monkeypatch: pytest.MonkeyPatch, finish: str) -> None:
+    sd = Mock()
+    monkeypatch.setitem(sys.modules, "sounddevice", sd)
+    source = SoundDeviceAudioSource(on_status=Mock())
+    source.start()
+    monitor = source._monitor
+    assert monitor is not None and monitor.is_alive()
+    getattr(source, finish)()
+    assert not monitor.is_alive()
+    assert source._monitor is None
+
+
+def test_transcript_is_reported_before_dictation_typing_failure() -> None:
+    transcriber, typer, result, transcript = Mock(), Mock(), Mock(), Mock()
+    transcriber.transcribe.return_value = "test dictation"
+    typer.type_text.side_effect = RuntimeError("typing failed")
+    controller = PushToTalkVoiceController(
+        result,
+        audio=FakeAudio(),
+        transcriber=transcriber,
+        typer=typer,
+        on_transcript=transcript,
+    )
+    controller.start()
+    with pytest.raises(RuntimeError, match="typing failed"):
+        controller.stop()
+    transcript.assert_called_once_with("test dictation", "dictation")
+    result.assert_not_called()
 
 
 @pytest.mark.parametrize("overflow", [True, False])

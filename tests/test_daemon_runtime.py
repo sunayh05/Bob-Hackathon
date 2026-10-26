@@ -1,12 +1,57 @@
 from pathlib import Path
+from unittest.mock import Mock
 
 import numpy as np
 import pytest
 
 from eyecontrol.daemon.accuracy import AccuracyCheck
-from eyecontrol.daemon.runtime import load_calibration
+from eyecontrol.daemon.runtime import BlinkDiagnostics, handle_voice_key, load_calibration
 from eyecontrol.daemon.safety import SafetyHotkey
+from eyecontrol.daemon.service import DaemonService
 from eyecontrol.gaze.calibration import GazeCalibration
+
+
+def test_blink_diagnostics_rate_limit_and_report_mode_and_tracking_loss(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    diagnostics = BlinkDiagnostics()
+    state = {
+        "mode": "cursor",
+        "blink_state": "eyes open",
+        "approval_pending": False,
+        "closure_seconds": 0.0,
+        "last_closure_seconds": 0.0,
+    }
+    diagnostics.update(state, (0.1, 0.2), 0)
+    assert "L=0.10 R=0.20" in capsys.readouterr().out
+    diagnostics.update(state, (0.1, 0.2), 0.1)
+    assert capsys.readouterr().out == ""
+    state.update(mode="listening", blink_state="very_long_blink", last_closure_seconds=2.0)
+    diagnostics.update(state, (0.1, 0.2), 0.2)
+    output = capsys.readouterr().out
+    assert "mode=listening" in output
+    assert "last closure=2.00s" in output
+    state["blink_state"] = "no face"
+    diagnostics.update(state, None, 1.0)
+    output = capsys.readouterr().out
+    assert "no eye scores" in output
+    assert "frame gap >0.5s reset" in output
+
+
+def test_voice_key_toggles_listening_without_hardware() -> None:
+    service = Mock(spec=DaemonService)
+    handle_voice_key(service, True)
+    service.toggle_listening.assert_called_once_with()
+
+
+def test_voice_key_reports_disabled_or_paused(capsys: pytest.CaptureFixture[str]) -> None:
+    service = Mock(spec=DaemonService)
+    handle_voice_key(service, False)
+    service.toggle_listening.assert_not_called()
+    assert "restart with --enable-voice" in capsys.readouterr().out
+    service.toggle_listening.side_effect = ValueError("daemon is paused")
+    handle_voice_key(service, True)
+    assert "daemon is paused" in capsys.readouterr().out
 
 
 def test_calibration_absent_invalid_and_wrong_screen(tmp_path: Path) -> None:

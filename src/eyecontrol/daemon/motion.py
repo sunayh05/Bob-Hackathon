@@ -3,6 +3,7 @@
 from collections import deque
 from dataclasses import dataclass
 from math import dist, isfinite
+from statistics import median
 
 from eyecontrol.gaze.one_euro import OneEuroFilter
 
@@ -21,6 +22,7 @@ class MotionConfig:
     edge_margin: float = 0.0
     snap_radius: float = 0.0
     targets: tuple[Point, ...] = ()
+    median_window: int = 1
 
     def __post_init__(self) -> None:
         numeric = [value for value in vars(self).values() if isinstance(value, (float, int))]
@@ -30,6 +32,8 @@ class MotionConfig:
             raise ValueError("invalid motion score thresholds or cutoff")
         if not all(isfinite(value) for point in self.targets for value in point):
             raise ValueError("snap targets must be finite")
+        if type(self.median_window) is not int or not 1 <= self.median_window <= 15:
+            raise ValueError("median window must be an integer from 1 to 15")
 
 
 class GazeMotion:
@@ -52,6 +56,7 @@ class GazeMotion:
         self._closed = False
         self._recover_until = 0.0
         self._history: deque[tuple[float, Point]] = deque(maxlen=512)
+        self._recent: deque[Point] = deque(maxlen=self.config.median_window)
         self._filters = (
             OneEuroFilter(self.config.min_cutoff, self.config.beta),
             OneEuroFilter(self.config.min_cutoff, self.config.beta),
@@ -70,9 +75,15 @@ class GazeMotion:
         if self._closed or now < self._recover_until:
             self.frozen = True
             self._history.clear()
+            self._recent.clear()
             return self.position
 
-        self._history.append((now, gaze))
+        self._recent.append(gaze)
+        robust = (
+            median(point[0] for point in self._recent),
+            median(point[1] for point in self._recent),
+        )
+        self._history.append((now, robust))
         candidate: tuple[float, Point] | None = None
         while self._history and self._history[0][0] <= now - self.config.pre_blink_seconds:
             candidate = self._history.popleft()

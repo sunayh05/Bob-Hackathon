@@ -74,10 +74,11 @@ or construct `PushToTalkVoiceController` with `audio`, `transcriber`, optional
 Model loading happens during factory construction, before the first gesture.
 
 `start()` opens capture; `stop()` closes capture, transcribes, types dictation if a
-typer is configured, then calls `on_result(text, kind)`. Commands are never typed
-or executed by this package. Agent D must implement command dispatch. The original
-transcript, including the wake prefix, is preserved for the listener. Do not also
-type dictation in the listener when the controller has a typer: that would duplicate it.
+typer is configured, then calls `on_result(text, kind)`. The base voice controller
+reports commands without executing them. The daemon's `eyecontrol.voice.bob`
+integration handles Bob command approval and dispatch. The original transcript,
+including the wake prefix, is preserved for the listener. Do not also type
+dictation in the listener when the controller has a typer: that would duplicate it.
 
 Repeated start/stop calls are idempotent. Empty recordings/transcripts produce no
 result. Capture, STT, permission, typing, and listener errors propagate to the
@@ -200,8 +201,8 @@ test have not been verified.** Fake adapters do not establish real input deliver
    Privacy & Security > Microphone**, approve the actual terminal or VS Code host.
    Run the live demo without `--type`, tap space, speak, tap space. Confirm silence
    while idle and the microphone indicator disappearing after stop. If macOS
-   requires it, quit/reopen that host after granting permission. This assistant
-   cannot grant microphone permission.
+   requires it, quit and reopen the launching app after granting permission.
+   Microphone permission must be changed in macOS System Settings.
 2. Confirm a dictation phrase and each command prefix/direct command. Measure
    wall-clock stop-to-output on your own speech, including a noisy-room sample,
    names, code identifiers, punctuation, accented words and dysarthric speech
@@ -256,7 +257,7 @@ The synthetic benchmark is separate and does require the preinstalled model.
 Final integration snapshot (2026-10-26): repository-wide Ruff lint passed,
 Ruff format reported 48 files already formatted, Pyright reported zero
 errors/warnings, and pytest reported **95 passed in 2.72 s**. The voice-only suite
-has **44 tests**. These are snapshots during concurrent development, not claims
-about future edits by other agents. The non-prompting event permission check
+has **44 tests**. These are historical validation results, not claims about
+subsequent changes. The non-prompting event permission check
 returned true for the test host, but no keyboard event was posted and no live
 microphone/TextEdit session was run.

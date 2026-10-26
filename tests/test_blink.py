@@ -1,6 +1,23 @@
 from eyecontrol.actions.blink import BlinkDetector, BlinkThresholds, Gesture
 
 
+def test_default_thresholds_detect_presenter_closure_with_hysteresis() -> None:
+    detector = BlinkDetector()
+    assert detector.thresholds.close_score == 0.50
+    assert detector.thresholds.open_score == 0.30
+    assert detector.update(0.15, 0.22, 0.0) == ()
+    assert detector.update(0.56, 0.60, 0.1) == ()
+    assert detector.update(0.48, 0.46, 1.0) == ()
+    assert detector.closure_seconds == 0.9
+    assert detector.update(0.20, 0.25, 2.1) == (Gesture.VERY_LONG_BLINK,)
+
+
+def test_default_thresholds_still_classify_short_closure_as_natural_blink() -> None:
+    detector = BlinkDetector()
+    detector.update(0.55, 0.60, 0.0)
+    assert detector.update(0.20, 0.25, 0.2) == (Gesture.BLINK,)
+
+
 def test_natural_blink_emits_ignored_blink_event() -> None:
     detector = BlinkDetector()
     assert detector.update(0.1, 0.1, 0.0) == ()

@@ -1,146 +1,177 @@
-# Hands-Free Bob
+# Bob made hands-free
 
-Webcam eye-tracking spikes for hands-free Mac cursor control. The implementation is original hackathon code; dependencies are used as libraries, not copied project code.
+Use a webcam, deliberate blinks, and offline speech recognition to control gaze
+and send spoken coding requests to Bob. Hands-Free Bob combines the camera
+daemon, a local voice router, a protected Bob Shell bridge, and an MCP server for
+machine controls.
 
 ## Setup
 
-Requires macOS, Python 3.12, and `uv`.
+Requires macOS, Python 3.12, `uv`, a configured Bob Shell installation, a
+webcam, and a microphone. From the repository root:
 
 ```sh
-uv sync
+uv sync --locked --all-extras
 uv run python scripts/download_model.py
+uv run python scripts/voice_demo.py --download-model
 ```
 
-The Face Landmarker model is downloaded from Google's MediaPipe model storage and is intentionally excluded from version control. Runtime dependencies: [MediaPipe](https://pypi.org/project/mediapipe/), [NumPy](https://pypi.org/project/numpy/), [OpenCV contrib](https://pypi.org/project/opencv-contrib-python/), and [PyAutoGUI](https://pypi.org/project/PyAutoGUI/). Development type checking uses [opencv-stubs](https://pypi.org/project/opencv-stubs/).
+The two model commands download the MediaPipe Face Landmarker asset and the
+offline `tiny.en` speech model. The assets are not committed. At runtime, voice
+recognition uses the cached model only; it does not download one implicitly.
+Before the demo, run `uv run python scripts/spike1_calibrate.py --dry-run` in a
+logged-in desktop session and complete the on-screen calibration.
 
-## Spikes
+## Live demo
+
+1. In macOS **System Settings > Privacy & Security**, grant the launching app
+   Camera and Microphone access. Also grant Accessibility for input injection
+   and Input Monitoring for the global F8 pause key; see the checklist below.
+2. Start the daemon once to confirm Camera access and inspect its calibration
+   status:
+
+   ```sh
+   uv run python scripts/run_daemon.py --dry-run
+   ```
+
+   If it reports `calibrated=false`, stop it with **Q** or Ctrl+C (the daemon
+   owns the camera), calibrate, and then start the voice demo below. Calibration
+   must not run concurrently with the daemon.
+
+   ```sh
+   uv run python scripts/spike1_calibrate.py --dry-run
+   ```
+
+3. From the repository root, start the demo daemon with voice enabled:
+
+   ```sh
+   uv run python scripts/run_daemon.py --dry-run --enable-voice
+   ```
+
+   `--dry-run` keeps gaze cursor movement/click injection disabled. The
+   `hands-free` mode restricts file edits to `demo/` and has no shell-command
+   or execute tool group. Bob Shell 2.0.6 does not support `--yolo`; the
+   deliberate-blink approval gate is enforced by the daemon. Review the
+   recognized request before approving.
+4. Hold a bilateral blink for 1.5 to under 3 seconds, then reopen your eyes
+   to start listening. For troubleshooting, focus the camera preview and press
+   **V** instead. `--enable-voice` alone does not start recording. Wait for
+   `Microphone recording` in the terminal, then say:
+   **“Bob, add unit tests for demo/sorter.py.”**
+5. Hold another 1.5-to-under-3-second blink and reopen, or press **V** in the
+   preview, to stop listening and submit the utterance. Transcription starts
+   only after recording stops. The local router classifies it as a Bob command
+   and speaks an approval prompt. If no speech is recognized, the terminal
+   reports it rather than silently waiting.
+6. Wait for `Awaiting approval` / `APPROVE BOB`. Deliberately close both eyes
+   for 0.45 to under 3 seconds and reopen to approve. While approval is pending,
+   this takes priority over starting recording; gaze coordinates are not needed.
+   Bob runs from
+   the repository directory, then its text summary is spoken with macOS `say`.
+   Wait up to 60 seconds to cancel rather than approving.
+7. Press **F8** (or Fn+F8), **P** in the preview, or hold both eyes closed for
+   3 seconds to pause. Press **Q/Escape** or Ctrl+C to stop.
+
+Do not remove `--dry-run` until the live cursor safety and Accessibility
+permission checks below have passed. Any recognized Bob command still requires
+the deliberate approval blink.
+
+### Backup plan
+
+If camera or microphone access is unavailable on stage, stop the daemon with
+Ctrl+C and do not troubleshoot permissions live. Show the headless evidence:
 
 ```sh
-uv run python scripts/spike0_blink_cursor.py --dry-run
-uv run python scripts/spike1_calibrate.py --dry-run
-uv run ruff check .
-uv run ruff format --check .
-uv run pytest
+uv run pytest tests/test_bob_integration.py tests/test_daemon_core.py
+uv run python scripts/voice_demo.py --dry-run --text "Bob, add unit tests for sorter.py"
 ```
 
-Remove `--dry-run` to enable cursor injection. Press `q` in the preview window or Ctrl+C in the terminal to stop. Spike 1 displays its calibration targets and gaze dot in a full-screen OpenCV window; run it from a logged-in desktop session.
+The fake executable test demonstrates the exact Bob argument vector, trusted
+working directory, timeout, and blink approval gate. The dry-run voice command
+demonstrates routing only; neither is an end-to-end hardware demo.
 
-On first launch, approve Camera access for the terminal or VS Code host in **System Settings > Privacy & Security > Camera**. Live cursor control may also trigger an Accessibility permission prompt; approve the same host under **System Settings > Privacy & Security > Accessibility**, then restart the terminal/VS Code process if macOS requires it. Use dry-run first. Accessibility approval and live camera behavior have not been validated automatically.
+## Architecture
 
-See [docs/DESIGN.md](docs/DESIGN.md) for architecture and [docs/CI_PLAN.md](docs/CI_PLAN.md) for the proposed CI scope.
+The project uses the architecture described in [docs/DESIGN.md](docs/DESIGN.md):
 
-## Combined Daemon
+```mermaid
+flowchart TB
+  subgraph Input["Input daemon (Python)"]
+    Cam[Webcam] --> FT[Face and iris tracking]
+    FT --> Cal[Calibration and gaze mapping]
+    Cal --> Smooth[Smoothing filter]
+    FT --> Blink[Blink and wink detector]
+    Smooth --> Cursor[Cursor controller]
+    Blink --> Actions[Action engine]
+    Smooth --> Dwell[Dwell detector]
+    Dwell --> Actions
+    Mic[Microphone] --> VAD[Push-to-talk capture]
+    VAD --> STT[Offline speech recognition]
+    STT --> Router{Intent router}
+    Router -->|dictation| Type[Type into focused field]
+    Router -->|command| Approval[Deliberate-blink approval]
+    Approval --> BobCall[Bob Shell subprocess]
+    Actions --> OSI[OS input injection]
+    Cursor --> OSI
+    Type --> OSI
+    Overlay[Status overlay]
+  end
 
-From the repository root:
+  subgraph BobExt["Bob extensions"]
+    MCP[MCP server]
+    Mode[Hands-Free custom mode]
+    Skills[Setup and calibration skills]
+  end
 
-```sh
-uv run python scripts/run_daemon.py --dry-run
-uv run python scripts/run_daemon.py --accuracy-targets 9 --seed 42
+  BobCall -->|"bob run --mode hands-free"| Bob[Bob Shell]
+  Bob <--> MCP
+  MCP <-->|local socket| Input
+  Mode --> Bob
+  Skills --> Bob
 ```
 
-The human has confirmed live eye/head tracking in the earlier spikes. The combined
-daemon's click safety, global hotkey, blink freeze, and accuracy still require live
-verification. Accuracy mode forces dry-run and appends measured results to
-[docs/ACCURACY.md](docs/ACCURACY.md) only after completing every target.
+## Safety, permissions, and privacy
 
-The daemon loads `models/gaze_calibration.json` without rewriting it. Missing,
-invalid, non-finite, or different-screen calibration disables gaze control and
-sets `calibrated=false`. Run Spike 1 to create a matching calibration. Coordinates
-use the primary display's logical pixels (the same units as PyAutoGUI); Retina and
-full-screen OpenCV alignment must be checked manually. Webcam input is mirrored to
-match Spike 1, and blink labels are swapped back to anatomical left/right.
+macOS permission checklist for the terminal or VS Code host that launches the
+daemon:
 
-### Controls and Defaults
+- **Camera:** capture and gaze tracking.
+- **Microphone:** voice capture.
+- **Accessibility:** only needed for live OS input injection (typing/cursor).
+- **Input Monitoring:** needed for focus-independent global F8 detection.
 
-- Deliberate bilateral blink, 0.45 to under 1.5 s: left click on reopening.
-- Right wink, at least 0.12 s: right click; left wink and natural blink: no action.
-- Bilateral blink, 1.5 to under 3 s: toggle listening on reopening.
-- Hold both eyes closed for 3 s: pause, once per hold, without a release click.
-- F8 (possibly Fn+F8): global pause/resume, polled on a separate safety thread.
-- P in the preview: pause/resume. Q, Escape, window close, or terminal Ctrl+C: exit.
-- Dwell: remain within 35 px for 1 s; one click per fixation, with 0.8 s shared
-  click cooldown. Move outside the radius to re-arm. The preview shows progress.
+Approve each separately under **System Settings > Privacy & Security** and
+restart the launching app if macOS requires it. Start in `--dry-run`; never
+enable input injection until pause/stop behavior is verified.
 
-Pause stops listening and invalidates queued input; resume returns to cursor mode.
-Listening disables gaze movement and clicks. An already executing OS/voice call
-cannot be interrupted; hooks must return promptly. Ctrl+C exits without waiting
-indefinitely for an unresponsive hook. PyAutoGUI's corner failsafe remains disabled
-by its existing adapter, so verify the stop paths before enabling injection.
+Camera frames and captured audio are processed locally and are not written to
+disk. Voice audio is held in bounded memory buffers and released after each
+utterance. Calibration and downloaded model assets remain local in ignored
+`models/` files. The transcript is passed to Bob Shell, whose configured model
+provider may process it remotely; command text and Bob's result must not be
+described as local-only. No video or raw audio is stored by this project.
 
-Blink scores default to close 0.65 / open 0.40. Cursor freeze begins earlier, at
-either score >=0.45, with reopen hysteresis 0.25. Output is delayed by 80 ms so
-pre-blink samples can be discarded, then held through closure and 150 ms recovery.
-These are **untuned defaults**, not live-validated settings. Overlapping staggered
-eye closures now form a single bilateral gesture; the old
-`bilateral_window_seconds` field is retained for API compatibility but no longer
-splits overlapping closures into winks.
+## Known limitations
 
-One Euro defaults are min_cutoff=1.0 and beta=0.01, with an 8 px dead-zone. Optional
-edge snapping and explicit target-center snapping are disabled by default. Example:
-`--edge-margin 12 --snap-radius 30 --snap-target 500 300`. These are configured
-coordinates, not discovered application controls. Use `--help` for timing, score,
-and smoothing options. No calibration or model assets are committed.
+- macOS only. Live camera, microphone, macOS permissions, and injected input
+  were not exercised in headless validation.
+- Calibration and gaze thresholds are untuned. Retina scaling, full-screen
+  target alignment, and real accuracy require the manual checks in
+  [docs/ACCURACY.md](docs/ACCURACY.md).
+- Voice recognition requires the cached `tiny.en` model. Accuracy and real
+  microphone behavior have not been measured.
+- The Bob bridge uses the installed Bob Shell 2.0.6 `bob run` flags. The
+  argument vector is covered with a fake executable; a live voice-to-Bob run
+  has not been performed.
+- Bob execution is bounded by a 120-second timeout. An already running OS call
+  cannot be interrupted by pause.
+- A short natural blink is below the 0.45-second deliberate-blink threshold;
+  longer closures can still be misclassified and require manual safety testing.
+- Socket access is restricted to the local user but is not an authorization
+  boundary between that user's processes.
 
-### Local Socket Contract
-
-One process runs camera capture, inference, and every OpenCV GUI call on the main
-thread. A separate Unix socket server listens at `/tmp/handsfree-bob.sock` (mode
-0600); a serialized worker performs OS actions and voice hooks. The camera only
-submits nonblocking intents. Movement is coalesced; the action queue is bounded
-to 64 jobs and the socket to 8 clients, with 8192-byte newline-terminated requests.
-Idle reads and action waits time out after 2 s; stale gaze actions expire after
-300 ms. A frame gap over 500 ms discards partial gestures and dwell progress.
-
-Each request is `{"id":1,"method":"get_state","params":{}}` followed by a newline.
-Replies are `{"id":1,"result":...}` or `{"id":1,"error":"..."}` plus a newline.
-`get_state` returns exactly `mode`, `paused`, `calibrated`, `gaze`, and
-`dwell_seconds`; gaze is a two-element list or null. Preview-only ring/freeze/error
-fields are available through the internal service snapshot, not the wire state.
-
-| Method | Exact params | Result |
-|---|---|---|
-| get_state | `{}` | State object |
-| move_to | `{"x":100,"y":200}` | true |
-| click / right_click | `{}` | true |
-| scroll | `{"dy":-3}` | true; signed wheel steps |
-| type_text | `{"text":"hello"}` | true; invokes voice typing hook |
-| start_listening / stop_listening | `{}` | true; invokes voice lifecycle hook |
-| pause / resume | `{}` | true |
-| set_dwell_time | `{"seconds":1.2}` | true |
-
-Parameters must match exactly. Coordinates must be finite and inside the primary
-screen; booleans are not numeric inputs. Scroll is an integer in [-1000, 1000],
-dwell time is [0.2, 10] seconds, and text is at most 4096 characters (also subject
-to the request byte limit). Pause refuses input commands. Explicit socket cursor
-commands do not require gaze calibration. A timeout cancels queued work but an
-already executing action may still finish. Only trusted same-user clients should
-connect; the socket is not an authorization boundary between apps sharing a user.
-
-`eyecontrol.daemon.service.VoiceController` defines `start()`, `stop()`, and
-`type_text(text)`, all returning None. Pass an implementation as
-`DaemonService(core, cursor, voice=controller)`. The runner deliberately uses
-`NoOpVoiceController`: listening state changes work, but **no audio is recorded
-and no text is typed**, even if a request returns true. Voice/MCP implementation
-and wiring remain owned by their agents. No new daemon dependencies were added;
-Quartz hotkey polling uses PyAutoGUI's existing PyObjC dependency.
-
-Existing socket paths are never automatically removed. If startup reports one,
-stop the owning daemon first (`lsof -U | grep handsfree-bob.sock` can help); remove
-`/tmp/handsfree-bob.sock` manually only after confirming it is stale.
-
-### Manual Safety Check
-
-1. Run the daemon with `--dry-run`. Approve Camera access for the launching app.
-2. Keep gaze on a large target and blink naturally, deliberately, and with each
-	eye. Check the logged click position stays at the pre-blink position, right
-	wink is anatomical right, and only one click is logged per deliberate blink.
-3. Hold gaze still to test dwell, then blink near the dwell deadline. Confirm no
-	double click and no repeat dwell click until gaze leaves the fixation radius.
-4. Test 1.5 s listening toggles and 3 s pause; neither should produce a click.
-	Test F8 with another app focused, P in preview, and Ctrl+C in the terminal.
-	If global F8 is not detected, enable Input Monitoring for the launching app
-	under Privacy & Security and restart it; do not enable injection until verified.
-5. Run without `--dry-run` only on a safe desktop after granting Accessibility
-	permission. Compare `--pre-blink-seconds 0` with the 0.08 default and record
-	whether blink-related jumps improve. Camera, hotkey, and injection behavior
-	cannot be established by the headless tests.
+For exact daemon controls, the socket contract, and gesture thresholds, see
+[docs/DESIGN.md](docs/DESIGN.md). For test boundaries and measurement results,
+see [docs/ACCURACY.md](docs/ACCURACY.md). CI runs lint/format, Pyright, and
+camera-free tests on Ubuntu; it does not download models or run hardware tests.
+See [docs/DEMO.md](docs/DEMO.md) for the timed demo, preflight, and fallbacks.

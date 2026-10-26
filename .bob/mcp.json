@@ -2,7 +2,8 @@
   "mcpServers": {
     "hands-free-bob": {
       "command": "uv",
-      "args": ["run", "python", "-m", "mcp_server"],
+      "args": ["run", "--directory", ".", "python", "-m", "mcp_server"],
+      "cwd": ".",
       "alwaysAllow": ["get_state"],
       "disabled": false
     }

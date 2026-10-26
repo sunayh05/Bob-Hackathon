@@ -119,10 +119,10 @@ async def test_every_tool_uses_fake_daemon_and_speak_uses_say(
         "gaze": None,
         "dwell_seconds": 1.0,
     }
-    await client_session.call_tool("move_to", {"x": -3, "y": 200})
+    await client_session.call_tool("move_to", {"x": -3, "y": 200, "confirm": True})
     await client_session.call_tool("click", {"confirm": True})
     await client_session.call_tool("right_click", {"confirm": True})
-    await client_session.call_tool("scroll", {"dy": -20})
+    await client_session.call_tool("scroll", {"dy": -20, "confirm": True})
     await client_session.call_tool("type_text", {"text": "hello", "confirm": True})
     await client_session.call_tool("start_listening", {})
     await client_session.call_tool("stop_listening", {})
@@ -169,6 +169,8 @@ async def test_confirmations_and_bounds_are_enforced(
 ) -> None:
     _, requests = fake_daemon
     denied = await client_session.call_tool("click", {"confirm": False})
+    denied_move = await client_session.call_tool("move_to", {"x": 10, "y": 20, "confirm": False})
+    denied_scroll = await client_session.call_tool("scroll", {"dy": -1, "confirm": False})
     too_long = await client_session.call_tool(
         "type_text",
         {"text": "x" * (mcp_server.MAX_TEXT_LENGTH + 1), "confirm": True},
@@ -187,6 +189,8 @@ async def test_confirmations_and_bounds_are_enforced(
     )
 
     assert denied.isError is True
+    assert denied_move.isError is True
+    assert denied_scroll.isError is True
     assert too_long.isError is True
     assert invalid_scroll.isError is True
     assert invalid_dwell.isError is True
@@ -195,7 +199,7 @@ async def test_confirmations_and_bounds_are_enforced(
 
     tools = await client_session.list_tools()
     by_name = {tool.name: tool for tool in tools.tools}
-    for name in ("click", "right_click", "type_text"):
+    for name in ("move_to", "click", "right_click", "scroll", "type_text"):
         assert "confirm" in by_name[name].inputSchema["required"]
 
 

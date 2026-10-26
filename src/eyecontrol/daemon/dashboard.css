@@ -1,0 +1,30 @@
+:root { color-scheme: dark; font-family: system-ui, sans-serif; background: #0c1220; color: #eff5ff; }
+* { box-sizing: border-box; }
+body { margin: 0 auto; max-width: 1440px; padding: 32px; }
+header { padding: 24px 0; }
+h1 { font-size: clamp(2rem, 4vw, 3.4rem); margin: 12px 0; letter-spacing: -.04em; }
+h2 { font-size: 1.4rem; margin-top: 8px; }
+p { line-height: 1.65; }
+.eyebrow { color: #88ded4; font-weight: 750; letter-spacing: .12em; font-size: .85rem; }
+.badges { display: flex; flex-wrap: wrap; gap: 12px; }
+.badges span { padding: 10px 16px; background: #25334b; border-radius: 24px; }
+main { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px; }
+.panel { background: #162135; border: 1px solid #34445d; border-radius: 22px; padding: 26px; }
+.button-grid { display: grid; gap: 18px; margin: 20px 0; }
+button { min-height: 112px; padding: 22px; text-align: left; font: inherit; font-size: 1.35rem;
+  font-weight: 700; color: #f5faff; background: #244e78; border: 3px solid transparent;
+  border-radius: 16px; cursor: pointer; }
+button span { display: block; font-size: .95rem; font-weight: 400; margin-top: 10px; }
+button:hover, button:focus-visible { background: #32689b; border-color: #9ce8de; outline: none; }
+button.dwelling { outline: 5px solid #f4c767; outline-offset: 3px; }
+button:disabled { opacity: .45; cursor: not-allowed; }
+.danger { background: #773c4c; }
+input { width: 24px; height: 24px; vertical-align: middle; margin-right: 10px; }
+pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 480px; overflow: auto; line-height: 1.6; }
+.transcript { border-left: 4px solid #88ded4; padding-left: 18px; overflow-wrap: anywhere; }
+.muted, footer { color: #b6c6de; font-size: .92rem; }
+#error { color: #ffb6b6; }
+#approval.active { border: 2px solid #f4c767; padding: 18px; border-radius: 12px; color: #ffe4a8; }
+li { margin-bottom: 12px; line-height: 1.5; }
+footer { padding: 28px 0; line-height: 1.6; }
+@media (max-width: 900px) { main { grid-template-columns: 1fr; } body { padding: 16px; } }

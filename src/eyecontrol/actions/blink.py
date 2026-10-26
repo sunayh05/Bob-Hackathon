@@ -20,8 +20,8 @@ class Gesture(StrEnum):
 class BlinkThresholds:
     """Duration thresholds in seconds; overlapping closures override the legacy bilateral window."""
 
-    close_score: float = 0.65
-    open_score: float = 0.40
+    close_score: float = 0.50
+    open_score: float = 0.30
     long_blink_seconds: float = 0.45
     wink_min_seconds: float = 0.12
     bilateral_window_seconds: float = 0.10
@@ -50,6 +50,14 @@ class BlinkDetector:
         self._bilateral_start: float | None = None
         self._last_timestamp: float | None = None
         self._pause_emitted = False
+        self.last_closure_seconds = 0.0
+
+    @property
+    def closure_seconds(self) -> float:
+        """Elapsed bilateral closure measured from uninterrupted tracking."""
+        if self._bilateral_start is None or self._last_timestamp is None:
+            return 0.0
+        return self._last_timestamp - self._bilateral_start
 
     def reset(self) -> None:
         """Discard a partial gesture after tracking loss or a safety transition."""
@@ -96,9 +104,11 @@ class BlinkDetector:
                 and duration >= self.thresholds.pause_seconds
                 and not self._pause_emitted
             ):
+                self.last_closure_seconds = duration
                 self._pause_emitted = True
                 return (Gesture.PAUSE_TRACKING,)
             if not any(self._closed.values()):
+                self.last_closure_seconds = duration
                 if self._pause_emitted:
                     self._pause_emitted = False
                 elif duration >= self.thresholds.pause_seconds:

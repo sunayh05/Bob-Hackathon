@@ -28,9 +28,12 @@ def main() -> None:
         "--dry-run", action="store_true", help="show a gaze dot without moving the cursor"
     )
     parser.add_argument("--camera", type=int, default=0)
-    parser.add_argument("--samples-per-point", type=int, default=30)
+    parser.add_argument("--samples-per-point", type=int, default=60)
     parser.add_argument("--discard-frames", type=int, default=5)
+    parser.add_argument("--settle-seconds", type=float, default=1.0)
     args = parser.parse_args()
+    if not np.isfinite(args.settle_seconds) or args.settle_seconds < 0:
+        parser.error("--settle-seconds must be finite and non-negative")
 
     screen_width, screen_height = pyautogui.size()
     targets = nine_point_targets(screen_width, screen_height)
@@ -45,11 +48,12 @@ def main() -> None:
     cv2.namedWindow(window, cv2.WINDOW_NORMAL)
     cv2.setWindowProperty(window, cv2.WND_PROP_FULLSCREEN, cv2.WINDOW_FULLSCREEN)
     cursor = PyAutoGuiCursor(dry_run=args.dry_run)
-    x_filter = OneEuroFilter(min_cutoff=1.0, beta=0.01)
-    y_filter = OneEuroFilter(min_cutoff=1.0, beta=0.01)
+    x_filter = OneEuroFilter(min_cutoff=0.7, beta=0.001)
+    y_filter = OneEuroFilter(min_cutoff=0.7, beta=0.001)
     try:
         with FaceLandmarker(model_path) as tracker:
             phase = "calibration"
+            settle_until = time.monotonic() + args.settle_seconds
             while True:
                 ok, frame = camera.read()
                 if not ok:
@@ -71,6 +75,12 @@ def main() -> None:
                         calibration.fit(features, target_rows)
                         calibration.save(calibration_path)
                         print(f"Leave-one-point-out mean error: {error:.1f} pixels")
+                        if error > 0.1 * min(screen_width, screen_height):
+                            print(
+                                "WARNING: calibration error exceeds 10% of the smaller screen "
+                                "dimension. Do not rely on small-target clicking; recalibrate "
+                                "with steady head position and consistent lighting."
+                            )
                         print(f"Calibration saved to {calibration_path}")
                         phase = "live"
                         continue
@@ -86,8 +96,17 @@ def main() -> None:
                         (255, 255, 255),
                         2,
                     )
-                    if result is not None:
-                        collector.add_sample(extract_gaze_features(result.landmarks), target)
+                    if result is not None and time.monotonic() >= settle_until:
+                        scores = result.blendshapes
+                        eyes_open = (
+                            "eyeBlinkLeft" in scores
+                            and "eyeBlinkRight" in scores
+                            and max(scores["eyeBlinkLeft"], scores["eyeBlinkRight"]) < 0.30
+                        )
+                        if eyes_open and collector.add_sample(
+                            extract_gaze_features(result.landmarks), target
+                        ):
+                            settle_until = time.monotonic() + args.settle_seconds
                     cv2.imshow(window, canvas)
                 elif result is not None:
                     predicted = calibration.predict(extract_gaze_features(result.landmarks))

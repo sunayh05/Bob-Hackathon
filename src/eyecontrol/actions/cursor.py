@@ -28,9 +28,7 @@ class PyAutoGuiCursor:
             self._pyautogui = pyautogui
 
     def move_to(self, x: int, y: int) -> None:
-        if self.dry_run:
-            print(f"DRY RUN move_to({x}, {y})")
-        else:
+        if not self.dry_run:
             assert self._pyautogui is not None
             self._pyautogui.moveTo(x, y)
 

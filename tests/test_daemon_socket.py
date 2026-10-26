@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 
 from eyecontrol.daemon.core import DaemonCore
+from eyecontrol.daemon.motion import MotionConfig
 from eyecontrol.daemon.service import DaemonService
 from eyecontrol.daemon.socket_server import MAX_REQUEST_BYTES, SocketServer
 
@@ -34,6 +35,10 @@ class FakeCursor:
 class FakeVoice:
     def __init__(self) -> None:
         self.calls: list[tuple[str, ...]] = []
+        self.confirmed = Event()
+        self.confirm_result = False
+        self.cancelled = 0
+        self.listening_cancelled = Event()
 
     def start(self) -> None:
         self.calls.append(("start",))
@@ -43,6 +48,62 @@ class FakeVoice:
 
     def type_text(self, text: str) -> None:
         self.calls.append(("type_text", text))
+
+    def confirm_bob_command(self) -> bool:
+        self.calls.append(("confirm_bob",))
+        self.confirmed.set()
+        return self.confirm_result
+
+    def cancel_pending(self) -> None:
+        self.cancelled += 1
+
+    def cancel_listening(self) -> None:
+        self.calls.append(("cancel_listening",))
+        self.listening_cancelled.set()
+
+    def has_pending_command(self) -> bool:
+        return False
+
+    def request_command(self, text: str) -> None:
+        self.calls.append(("request_command", text))
+
+
+def test_blink_starts_and_stops_microphone_without_key_or_gaze() -> None:
+    class RecordingVoice(FakeVoice):
+        def __init__(self) -> None:
+            super().__init__()
+            self.started = Event()
+            self.stopped = Event()
+
+        def start(self) -> None:
+            super().start()
+            self.started.set()
+
+        def stop(self) -> None:
+            super().stop()
+            self.stopped.set()
+
+    voice = RecordingVoice()
+    service = DaemonService(DaemonCore(1000, 800), FakeCursor(), voice)
+    service.start()
+
+    def blink(now: float) -> float:
+        service.frame(None, (0, 0), now)
+        for index in range(20):
+            service.frame(None, (0.9, 0.9), now + 0.01 + index / 10)
+        service.frame(None, (0, 0), now + 2.01)
+        return now + 2.01
+
+    try:
+        now = blink(monotonic())
+        assert voice.started.wait(1)
+        assert service.snapshot()["mode"] == "listening"
+        blink(now + 0.1)
+        assert voice.stopped.wait(1)
+        assert service.snapshot()["mode"] == "cursor"
+        assert voice.calls == [("start",), ("stop",)]
+    finally:
+        service.close()
 
 
 @pytest.fixture
@@ -104,6 +165,165 @@ def test_all_contract_methods(running: tuple[Path, DaemonService, FakeCursor, Fa
     assert rpc(path, "resume")["result"] is True
     assert rpc(path, "set_dwell_time", seconds=2.5)["result"] is True
     assert rpc(path, "get_state")["result"]["dwell_seconds"] == 2.5
+
+
+def test_deliberate_blink_checks_pending_command_before_click() -> None:
+    cursor, voice = FakeCursor(), FakeVoice()
+    voice.confirm_result = True
+    core = DaemonCore(
+        1000,
+        800,
+        calibrated=True,
+        motion=MotionConfig(pre_blink_seconds=0),
+    )
+    service = DaemonService(core, cursor, voice)
+    service.start()
+    try:
+        now = monotonic()
+        service.frame((100, 100), (0, 0), now)
+        service.frame((100, 100), (0.9, 0.9), now + 0.1)
+        service.frame((100, 100), (0.9, 0.9), now + 0.4)
+        service.frame((100, 100), (0, 0), now + 0.6)
+        assert voice.confirmed.wait(1)
+        assert voice.calls == [("confirm_bob",)]
+        assert ("click",) not in cursor.calls
+    finally:
+        service.close()
+
+
+def test_long_listening_blink_approves_pending_command_without_gaze() -> None:
+    class PendingVoice(FakeVoice):
+        def has_pending_command(self) -> bool:
+            return not self.confirmed.is_set()
+
+    voice = PendingVoice()
+    voice.confirm_result = True
+    cursor = FakeCursor()
+    service = DaemonService(DaemonCore(1000, 800), cursor, voice)
+    service.start()
+    try:
+        now = monotonic()
+        service.frame(None, (0, 0), now)
+        for index in range(20):
+            service.frame(None, (0.9, 0.9), now + 0.1 + index / 10)
+        service.frame(None, (0, 0), now + 2.1)
+        assert voice.confirmed.wait(1)
+        assert service.snapshot()["mode"] == "cursor"
+        assert ("start",) not in voice.calls
+        assert cursor.calls == []
+    finally:
+        service.close()
+
+
+def test_pause_cancels_pending_bob_approval() -> None:
+    cursor, voice = FakeCursor(), FakeVoice()
+    service = DaemonService(DaemonCore(1000, 800), cursor, voice)
+    service.start()
+    try:
+        service.request("pause", {})
+        assert voice.cancelled == 1
+        assert service.snapshot()["paused"] is True
+    finally:
+        service.close()
+
+
+def test_pause_during_approval_cannot_fall_through_to_click() -> None:
+    class PauseOnConfirmVoice(FakeVoice):
+        service: DaemonService
+
+        def confirm_bob_command(self) -> bool:
+            self.confirmed.set()
+            self.service.request("pause", {})
+            return False
+
+    cursor, voice = FakeCursor(), PauseOnConfirmVoice()
+    core = DaemonCore(
+        1000,
+        800,
+        calibrated=True,
+        motion=MotionConfig(pre_blink_seconds=0),
+    )
+    service = DaemonService(core, cursor, voice)
+    voice.service = service
+    service.start()
+    now = monotonic()
+    service.frame((100, 100), (0, 0), now)
+    service.frame((100, 100), (0.9, 0.9), now + 0.1)
+    service.frame((100, 100), (0.9, 0.9), now + 0.4)
+    service.frame((100, 100), (0, 0), now + 0.6)
+    try:
+        assert voice.confirmed.wait(1)
+    finally:
+        service.close()
+    assert ("click",) not in cursor.calls
+
+
+def test_pause_discards_listening_audio_instead_of_transcribing() -> None:
+    cursor, voice = FakeCursor(), FakeVoice()
+    service = DaemonService(DaemonCore(1000, 800), cursor, voice)
+    service.start()
+    try:
+        assert service.request("start_listening", {}) is True
+        assert service.request("pause", {}) is True
+        assert voice.listening_cancelled.wait(1)
+        assert ("start",) in voice.calls
+        assert ("cancel_listening",) in voice.calls
+        assert ("stop",) not in voice.calls
+    finally:
+        service.close()
+
+
+def test_listening_toggle_does_not_block_preview_during_transcription() -> None:
+    entered, release = Event(), Event()
+
+    class SlowVoice(FakeVoice):
+        def stop(self) -> None:
+            entered.set()
+            release.wait(3)
+            super().stop()
+
+    voice = SlowVoice()
+    service = DaemonService(DaemonCore(1000, 800), FakeCursor(), voice)
+    service.start()
+    try:
+        service.request("start_listening", {})
+        service.toggle_listening()
+        assert entered.wait(1)
+        assert service.snapshot()["mode"] == "cursor"
+        service.request("pause", {})
+        with pytest.raises(ValueError, match="paused"):
+            service.toggle_listening()
+    finally:
+        release.set()
+        service.close()
+
+
+def test_listening_toggle_starts_voice_mode() -> None:
+    service = DaemonService(DaemonCore(1000, 800), FakeCursor(), FakeVoice())
+    service.toggle_listening()
+    assert service.snapshot()["mode"] == "listening"
+    service.toggle_listening()
+    assert service.snapshot()["mode"] == "cursor"
+
+
+def test_natural_blink_does_not_request_bob_approval() -> None:
+    cursor, voice = FakeCursor(), FakeVoice()
+    core = DaemonCore(
+        1000,
+        800,
+        calibrated=True,
+        motion=MotionConfig(pre_blink_seconds=0),
+    )
+    service = DaemonService(core, cursor, voice)
+    service.start()
+    try:
+        service.frame((100, 100), (0, 0), 1.0)
+        service.frame((100, 100), (0.9, 0.9), 1.1)
+        service.frame((100, 100), (0.9, 0.9), 1.2)
+        service.frame((100, 100), (0, 0), 1.3)
+        assert not voice.confirmed.is_set()
+    finally:
+        service.close()
 
 
 @pytest.mark.parametrize(

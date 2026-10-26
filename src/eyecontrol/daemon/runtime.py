@@ -2,6 +2,7 @@
 
 import argparse
 import json
+from contextlib import nullcontext
 from dataclasses import asdict
 from pathlib import Path
 from threading import current_thread, main_thread
@@ -13,7 +14,9 @@ import numpy as np
 from eyecontrol.actions.blink import BlinkThresholds
 from eyecontrol.actions.cursor import PyAutoGuiCursor
 from eyecontrol.daemon.accuracy import AccuracyCheck
+from eyecontrol.daemon.activity import TaskActivity
 from eyecontrol.daemon.core import DaemonCore
+from eyecontrol.daemon.dashboard import DashboardServer
 from eyecontrol.daemon.motion import MotionConfig
 from eyecontrol.daemon.safety import SafetyHotkey
 from eyecontrol.daemon.service import DaemonService
@@ -22,6 +25,43 @@ from eyecontrol.gaze.calibration import GazeCalibration
 from eyecontrol.gaze.features import extract_gaze_features
 
 ROOT = Path(__file__).resolve().parents[3]
+
+
+class BlinkDiagnostics:
+    """Rate-limit score samples while reporting gestures and mode changes immediately."""
+
+    def __init__(self) -> None:
+        self._next_sample = 0.0
+        self._previous: tuple[object, ...] | None = None
+        self._last_frame: float | None = None
+
+    def update(self, state: dict[str, Any], scores: tuple[float, float] | None, now: float) -> None:
+        gap = self._last_frame is not None and now - self._last_frame > 0.5
+        self._last_frame = now
+        status = (state["mode"], state["blink_state"], state["approval_pending"])
+        if now < self._next_sample and status == self._previous and not gap:
+            return
+        self._next_sample = now + 0.5
+        self._previous = status
+        levels = "no eye scores" if scores is None else f"L={scores[0]:.2f} R={scores[1]:.2f}"
+        print(
+            f"Blink: {levels}; closed={state['closure_seconds']:.2f}s; "
+            f"last closure={state['last_closure_seconds']:.2f}s; "
+            f"detected={state['blink_state']}; mode={state['mode']}; "
+            f"approval={state['approval_pending']}"
+            + ("; frame gap >0.5s reset the gesture" if gap else ""),
+            flush=True,
+        )
+
+
+def handle_voice_key(service: DaemonService, enabled: bool) -> None:
+    if not enabled:
+        print("Voice is disabled; restart with --enable-voice.", flush=True)
+        return
+    try:
+        service.toggle_listening()
+    except ValueError as error:
+        print(f"Voice: {error}", flush=True)
 
 
 def load_calibration(path: Path, width: int, height: int) -> tuple[GazeCalibration | None, str]:
@@ -50,26 +90,45 @@ def main() -> None:
     parser.add_argument("--freeze-score", type=float, default=0.45)
     parser.add_argument("--pre-blink-seconds", type=float, default=0.08)
     parser.add_argument("--recovery-seconds", type=float, default=0.15)
-    parser.add_argument("--dead-zone", type=float, default=8.0)
+    parser.add_argument("--dead-zone", type=float, default=18.0)
+    parser.add_argument("--median-window", type=int, default=5)
     parser.add_argument("--edge-margin", type=float, default=0.0)
     parser.add_argument("--snap-radius", type=float, default=0.0)
     parser.add_argument("--snap-target", type=float, nargs=2, action="append", default=[])
-    parser.add_argument("--min-cutoff", type=float, default=1.0)
-    parser.add_argument("--beta", type=float, default=0.01)
-    parser.add_argument("--blink-close-score", type=float, default=0.65)
-    parser.add_argument("--blink-open-score", type=float, default=0.40)
+    parser.add_argument("--min-cutoff", type=float, default=0.7)
+    parser.add_argument("--beta", type=float, default=0.001)
+    parser.add_argument("--blink-close-score", type=float, default=BlinkThresholds().close_score)
+    parser.add_argument("--blink-open-score", type=float, default=BlinkThresholds().open_score)
     parser.add_argument("--long-blink-seconds", type=float, default=0.45)
     parser.add_argument("--very-long-blink-seconds", type=float, default=1.5)
     parser.add_argument("--pause-seconds", type=float, default=3.0)
     parser.add_argument("--accuracy-targets", type=int, default=0)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--accuracy-report", type=Path, default=ROOT / "docs/ACCURACY.md")
+    parser.add_argument("--enable-voice", action="store_true", help="enable local voice commands")
+    parser.add_argument("--dashboard", action="store_true", help="serve the local browser task UI")
+    parser.add_argument("--dashboard-port", type=int, default=8765)
+    parser.add_argument("--audio-device", help="sounddevice microphone name")
+    parser.add_argument(
+        "--debug-blink",
+        action="store_true",
+        help="print eye scores, blink durations and mode changes",
+    )
+    parser.add_argument(
+        "--debug-voice",
+        action="store_true",
+        help="print recognized transcripts to the terminal (may contain private text)",
+    )
     args = parser.parse_args()
+    blink_diagnostics = BlinkDiagnostics() if args.debug_blink else None
     if current_thread() is not main_thread():
         raise RuntimeError("Camera and OpenCV GUI must run on the main thread")
     if args.accuracy_targets < 0:
         parser.error("--accuracy-targets must be non-negative")
-
+    if args.debug_voice and not args.enable_voice:
+        parser.error("--debug-voice requires --enable-voice")
+    if not 0 <= args.dashboard_port <= 65535:
+        parser.error("--dashboard-port must be between 0 and 65535")
     import cv2
     import pyautogui
     import Quartz
@@ -91,6 +150,7 @@ def main() -> None:
         edge_margin=args.edge_margin,
         snap_radius=args.snap_radius,
         targets=tuple(tuple(point) for point in args.snap_target),
+        median_window=args.median_window,
     )
     blink = BlinkThresholds(
         close_score=args.blink_close_score,
@@ -109,7 +169,30 @@ def main() -> None:
         dwell_radius=args.dwell_radius,
     )
     dry_run = args.dry_run or bool(args.accuracy_targets)
-    service = DaemonService(core, PyAutoGuiCursor(dry_run=dry_run))
+    voice = None
+    activity = TaskActivity()
+    if args.enable_voice:
+        from eyecontrol.voice.audio import SoundDeviceAudioSource
+        from eyecontrol.voice.bob import BobCommandRunner, BobVoiceController
+        from eyecontrol.voice.stt import FasterWhisperTranscriber
+        from eyecontrol.voice.typing import TextTyper
+
+        voice = BobVoiceController(
+            audio=SoundDeviceAudioSource(
+                device=args.audio_device,
+                on_status=(
+                    (lambda message: print(f"Voice: {message}", flush=True))
+                    if args.debug_voice
+                    else None
+                ),
+            ),
+            transcriber=FasterWhisperTranscriber(),
+            typer=TextTyper(),
+            runner=BobCommandRunner(ROOT, activity=activity),
+            debug_transcripts=args.debug_voice,
+            activity=activity,
+        )
+    service = DaemonService(core, PyAutoGuiCursor(dry_run=dry_run), voice=voice, activity=activity)
     quartz: Any = Quartz
     key_state = quartz.CGEventSourceKeyState
     session_state = quartz.kCGEventSourceStateCombinedSessionState
@@ -127,13 +210,30 @@ def main() -> None:
         else None
     )
     print("F8 (or Fn+F8): global pause/resume; P in preview: pause/resume; Q/Esc or Ctrl+C: exit")
-    print("Hold both eyes closed for 3 s to pause. VoiceController is a no-op stub.")
+    print("Hold both eyes closed for 3 s to pause.")
+    if args.enable_voice:
+        print(
+            "Voice ready, not recording. In the camera window, V starts/stops recording; "
+            "or close both eyes for 1.5 to under 3 seconds, then reopen."
+        )
+        print(
+            "Speak only while LISTENING. Stop recording to transcribe, then use a "
+            "0.45-to-under-3-second blink to approve a pending Bob command."
+        )
+    else:
+        print("Voice disabled; pass --enable-voice to enable microphone and Bob commands.")
     print(f"Blink settings: {asdict(blink)}; motion settings: {asdict(motion)}")
     camera = None
     window = "Hands-Free Bob"
     service.start()
     try:
-        with SocketServer(service, args.socket), FaceLandmarker(args.model) as tracker:
+        with (
+            SocketServer(service, args.socket),
+            DashboardServer(service, activity, args.dashboard_port, voice_enabled=args.enable_voice)
+            if args.dashboard
+            else nullcontext(),
+            FaceLandmarker(args.model) as tracker,
+        ):
             safety.start()
             camera = cv2.VideoCapture(args.camera)
             if not camera.isOpened():
@@ -166,6 +266,8 @@ def main() -> None:
                             gaze = None
                 service.frame(gaze, scores, now)
                 state = service.snapshot()
+                if blink_diagnostics is not None:
+                    blink_diagnostics.update(state, scores, now)
                 if accuracy:
                     sample = (
                         tuple(state["gaze"])
@@ -194,10 +296,30 @@ def main() -> None:
                 cv2.putText(
                     canvas, label, (16, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 1
                 )
+                if args.enable_voice:
+                    voice_hint = (
+                        "LISTENING: speak, then press V / long blink to submit"
+                        if state["mode"] == "listening"
+                        else "Voice: V / 1.5-3s blink to start; reopen eyes"
+                    )
+                    if state["paused"]:
+                        voice_hint = "Voice paused: F8 or P to resume"
+                    elif state["approval_pending"]:
+                        voice_hint = "APPROVE BOB: close eyes 0.45-3s, reopen; hold 3s to cancel"
+                    cv2.putText(
+                        canvas,
+                        voice_hint,
+                        (16, canvas.shape[0] - 20),
+                        cv2.FONT_HERSHEY_SIMPLEX,
+                        0.5,
+                        (0, 230, 255),
+                        1,
+                    )
                 if scores:
                     cv2.putText(
                         canvas,
-                        f"L {scores[0]:.2f} R {scores[1]:.2f} | frozen {state['frozen']}",
+                        f"L {scores[0]:.2f} R {scores[1]:.2f} | "
+                        f"closed {state['closure_seconds']:.1f}s | frozen {state['frozen']}",
                         (16, 55),
                         cv2.FONT_HERSHEY_SIMPLEX,
                         0.6,
@@ -236,6 +358,9 @@ def main() -> None:
                     break
                 if key == ord("p"):
                     service.toggle_pause()
+                if key in (ord("v"), ord("V")):
+                    print("Voice: V received in camera preview.", flush=True)
+                    handle_voice_key(service, args.enable_voice)
                 if cv2.getWindowProperty(window, cv2.WND_PROP_VISIBLE) < 1:
                     break
     except KeyboardInterrupt:

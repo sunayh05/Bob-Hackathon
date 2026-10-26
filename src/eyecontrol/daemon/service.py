@@ -8,6 +8,7 @@ from time import monotonic
 from typing import Any, Protocol
 
 from eyecontrol.actions.cursor import Cursor
+from eyecontrol.daemon.activity import TaskActivity
 from eyecontrol.daemon.core import Action, DaemonCore, Mode
 from eyecontrol.daemon.motion import Point
 
@@ -18,6 +19,11 @@ class VoiceController(Protocol):
     def start(self) -> None: ...
     def stop(self) -> None: ...
     def type_text(self, text: str) -> None: ...
+    def confirm_bob_command(self) -> bool: ...
+    def cancel_pending(self) -> None: ...
+    def cancel_listening(self) -> None: ...
+    def has_pending_command(self) -> bool: ...
+    def request_command(self, text: str) -> None: ...
 
 
 class NoOpVoiceController:
@@ -26,11 +32,26 @@ class NoOpVoiceController:
     def start(self) -> None:
         pass
 
+    def request_command(self, text: str) -> None:
+        raise ValueError("voice is disabled; restart with --enable-voice")
+
     def stop(self) -> None:
         pass
 
     def type_text(self, text: str) -> None:
         pass
+
+    def confirm_bob_command(self) -> bool:
+        return False
+
+    def has_pending_command(self) -> bool:
+        return False
+
+    def cancel_pending(self) -> None:
+        pass
+
+    def cancel_listening(self) -> None:
+        self.stop()
 
 
 class DaemonCursor(Cursor, Protocol):
@@ -62,10 +83,12 @@ class DaemonService:
         voice: VoiceController | None = None,
         queue_size: int = 64,
         request_timeout: float = 2.0,
+        activity: TaskActivity | None = None,
     ) -> None:
         self.core, self.cursor = core, cursor
         self.voice = voice or NoOpVoiceController()
         self.request_timeout = request_timeout
+        self.activity = activity
         self._lock = Lock()
         self._jobs: Queue[_Job] = Queue(maxsize=queue_size)
         self._latest_move: _Job | None = None
@@ -84,11 +107,24 @@ class DaemonService:
                 blink_state=self.core.blink_state,
                 frozen=self.core.motion.frozen,
                 last_error=self.last_error,
+                approval_pending=self.voice.has_pending_command(),
+                closure_seconds=self.core.blink.closure_seconds,
+                last_closure_seconds=self.core.blink.last_closure_seconds,
+                task_busy=self.activity.busy() if self.activity is not None else False,
             )
 
     def frame(self, gaze: Point | None, scores: tuple[float, float] | None, now: float) -> None:
         with self._lock:
-            actions = self.core.frame(gaze, scores, now)
+            previous_mode = self.core.machine.mode
+            actions = self.core.frame(
+                gaze,
+                scores,
+                now,
+                approval_pending=self.voice.has_pending_command(),
+                task_busy=self.activity.busy() if self.activity is not None else False,
+            )
+            if previous_mode != Mode.PAUSED and self.core.machine.mode == Mode.PAUSED:
+                self.voice.cancel_pending()
             if not actions:
                 return
             job = _Job(actions, self.core.generation, now, from_gaze=True)
@@ -107,6 +143,40 @@ class DaemonService:
             method = "resume" if self.core.machine.mode == Mode.PAUSED else "pause"
             self.core.transition(method, monotonic())
             self._latest_move = None
+            if method == "pause":
+                self.voice.cancel_pending()
+
+    def toggle_listening(self) -> None:
+        with self._lock:
+            if self.core.machine.mode == Mode.PAUSED:
+                raise ValueError("daemon is paused; resume before starting voice")
+            if self.activity is not None and self.activity.busy():
+                raise ValueError("wait for the active voice or Bob operation to finish")
+            method = (
+                "stop_listening" if self.core.machine.mode == Mode.LISTENING else "start_listening"
+            )
+            self.core.transition(method, monotonic())
+            self._latest_move = None
+
+    def queue_command(self, text: str) -> None:
+        """Queue a dashboard preset; this never grants execution approval."""
+        with self._lock:
+            if self._closed.is_set() or self.core.machine.mode != Mode.CURSOR:
+                raise ValueError("finish recording or resume before choosing a task")
+            if self.voice.has_pending_command():
+                raise ValueError("approve or cancel the pending task first")
+            if self.activity is not None and self.activity.busy():
+                raise ValueError("wait for the active operation to finish")
+            self.core.suppress_clicks(monotonic())
+            self.core.generation += 1
+            self._latest_move = None
+            job = _Job((Action("request_command", (text,)),), self.core.generation, monotonic())
+            try:
+                self._jobs.put_nowait(job)
+            except Full as error:
+                raise ValueError("action queue full; task not queued") from error
+            if self.activity is not None:
+                self.activity.update(stage="queued", message="Demo task queued.")
 
     def request(self, method: str, params: dict[str, Any]) -> object:
         if self._closed.is_set():
@@ -124,6 +194,8 @@ class DaemonService:
                     raise ValueError("daemon is paused; resume first")
                 self.core.transition(method, monotonic())
                 self._latest_move = None
+                if method == "pause":
+                    self.voice.cancel_pending()
                 if method in {"pause", "resume"}:
                     return True
                 actions = (Action(method),)
@@ -200,7 +272,12 @@ class DaemonService:
                     if wanted:
                         self.voice.start()
                     else:
-                        self.voice.stop()
+                        with self._lock:
+                            paused = self.core.machine.mode == Mode.PAUSED
+                        if paused:
+                            self.voice.cancel_listening()
+                        else:
+                            self.voice.stop()
                     listening = wanted
                 try:
                     job = self._jobs.get(timeout=0.02)
@@ -232,6 +309,18 @@ class DaemonService:
                                 listening = False
                         elif action.method == "type_text":
                             self.voice.type_text(str(action.args[0]))
+                        elif action.method == "request_command":
+                            self.voice.request_command(str(action.args[0]))
+                        elif action.method == "confirm_bob":
+                            if not self.voice.confirm_bob_command():
+                                with self._lock:
+                                    still_valid = (
+                                        not job.cancelled
+                                        and job.generation == self.core.generation
+                                        and self.core.machine.mode != Mode.PAUSED
+                                    )
+                                if still_valid:
+                                    self.cursor.click()
                         elif action.method == "move_to":
                             self.cursor.move_to(int(action.args[0]), int(action.args[1]))
                         elif action.method == "click":
@@ -242,6 +331,12 @@ class DaemonService:
                             self.cursor.scroll(int(action.args[0]))
                 except Exception as error:
                     job.error = str(error)
+                    if self.activity is not None and any(
+                        action.method == "request_command" for action in job.actions
+                    ):
+                        self.activity.update(
+                            stage="cancelled", message=f"Dashboard task was not started: {error}"
+                        )
                     if not isinstance(error, ValueError):
                         with self._lock:
                             self.last_error = f"Action backend failed: {error}"
@@ -253,6 +348,8 @@ class DaemonService:
                 with self._lock:
                     self.last_error = f"Action backend failed: {error}"
                     self.core.transition("pause", monotonic())
+                if self.activity is not None:
+                    self.activity.update(stage="error", message=f"Action backend failed: {error}")
                 self._closed.wait(0.05)
         try:
             self.voice.stop()

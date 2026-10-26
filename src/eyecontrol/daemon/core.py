@@ -112,6 +112,9 @@ class DaemonCore:
         gaze: Point | None,
         scores: tuple[float, float] | None,
         now: float,
+        *,
+        approval_pending: bool = False,
+        task_busy: bool = False,
     ) -> tuple[Action, ...]:
         if self._last_frame is not None and now <= self._last_frame:
             raise ValueError("frame timestamps must increase")
@@ -130,6 +133,17 @@ class DaemonCore:
         self.blink_state = ", ".join(event.value for event in events) or (
             "eyes closed" if max(scores) >= self.motion.config.freeze_score else "eyes open"
         )
+        if (
+            (approval_pending or task_busy)
+            and self.machine.mode == Mode.CURSOR
+            and Gesture.PAUSE_TRACKING not in events
+        ):
+            self.dwell.suppress(now)
+            if not task_busy and any(
+                event in (Gesture.LONG_BLINK, Gesture.VERY_LONG_BLINK) for event in events
+            ):
+                return (Action("confirm_bob"),)
+            return ()
         previous_mode = self.machine.mode
         gesture_actions = tuple(
             action for event in events for action in self.machine.gesture(event)
@@ -158,7 +172,10 @@ class DaemonCore:
             if now < self._click_after:
                 return ()
             self._click_after = now + self.dwell.cooldown
-            return (Action("move_to", position), clicks[0])
+            click = clicks[0]
+            if click.method == "click":
+                click = Action("confirm_bob")
+            return (Action("move_to", position), click)
         if self.motion.frozen or events:
             self.dwell.suppress(now)
             return ()

@@ -68,8 +68,9 @@ def get_state() -> dict[str, object]:
 
 
 @mcp.tool()
-def move_to(x: int, y: int) -> bool:
-    """Move the cursor to screen coordinates, clamping them to the visible screen."""
+def move_to(x: int, y: int, confirm: bool) -> bool:
+    """Move the cursor to screen coordinates; requires explicit confirm=true."""
+    _require_confirmation(confirm, "Cursor movement")
     if type(x) is not int or type(y) is not int:
         raise ToolError("Cursor coordinates must be integers.")
     width, height = _screen_size()
@@ -93,8 +94,9 @@ def right_click(confirm: bool) -> bool:
 
 
 @mcp.tool()
-def scroll(dy: int) -> bool:
-    """Scroll vertically by dy units, from -1000 (up) to 1000 (down)."""
+def scroll(dy: int, confirm: bool) -> bool:
+    """Scroll vertically by dy units; requires explicit confirm=true."""
+    _require_confirmation(confirm, "Scrolling")
     if type(dy) is not int or not -MAX_SCROLL_DELTA <= dy <= MAX_SCROLL_DELTA:
         raise ToolError(
             f"Scroll delta must be an integer between {-MAX_SCROLL_DELTA} and {MAX_SCROLL_DELTA}."
