@@ -52,3 +52,10 @@ class PyAutoGuiCursor:
         else:
             assert self._pyautogui is not None
             self._pyautogui.scroll(dy)
+
+    def switch_app(self) -> None:
+        if self.dry_run:
+            print("DRY RUN switch_app()")
+        else:
+            assert self._pyautogui is not None
+            self._pyautogui.hotkey("command", "tab")

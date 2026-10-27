@@ -134,6 +134,23 @@ def test_dashboard_activity_tracks_actual_demo_changes_and_final_result(
     assert state["changed_files"] == ["demo/new.py", "demo/old.py"]
 
 
+def test_narration_keeps_input_blocked_until_playback_returns(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake_bob(tmp_path, monkeypatch, bob_result("Hello."))
+    activity = TaskActivity()
+    stages = []
+
+    def speak(text: str) -> None:
+        stages.append(activity.snapshot()["stage"])
+        assert activity.busy()
+
+    BobCommandRunner(tmp_path, speak=speak, activity=activity).run("Say hello", approved=True)
+    assert stages == ["speaking"]
+    assert not activity.busy()
+
+
 def test_runner_does_not_pass_unsupported_or_autonomous_flags(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -344,7 +361,7 @@ def test_daemon_transcript_debug_is_opt_in_and_dictation_is_not_a_bob_task(
     assert not voice.confirm_bob_command()
 
 
-def test_daemon_command_reaches_bob_only_after_confirmation() -> None:
+def test_daemon_command_reaches_bob_without_confirmation() -> None:
     audio, transcriber, typer, runner, speak = Mock(), Mock(), Mock(), Mock(), Mock()
     audio.stop.return_value = np.ones(16_000, dtype=np.float32) * 0.1
     transcriber.transcribe.return_value = "Command reply hello"
@@ -354,6 +371,7 @@ def test_daemon_command_reaches_bob_only_after_confirmation() -> None:
     voice.start()
     voice.stop()
     typer.type_text.assert_not_called()
-    runner.run.assert_not_called()
-    assert voice.confirm_bob_command()
     runner.run.assert_called_once_with("Command reply hello", approved=True)
+    assert not voice.has_pending_command()
+    assert not voice.confirm_bob_command()
+    speak.assert_not_called()

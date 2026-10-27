@@ -90,3 +90,32 @@ def test_pause_threshold_crossed_on_release() -> None:
     detector.update(0.9, 0.9, 0.0)
     assert detector.update(0.9, 0.9, 2.99) == ()
     assert detector.update(0.0, 0.0, 3.02) == (Gesture.PAUSE_TRACKING,)
+
+
+def test_long_wink_before_bilateral_closure_does_not_count_toward_pause() -> None:
+    detector = BlinkDetector()
+    detector.update(0.9, 0.0, 0)
+    detector.update(0.9, 0.9, 2.8)
+    assert Gesture.PAUSE_TRACKING not in detector.update(0.9, 0.9, 3.1)
+    assert Gesture.PAUSE_TRACKING not in detector.update(0.0, 0.0, 3.2)
+
+
+def test_partial_reopening_and_hysteresis_band_do_not_accumulate_pause_time() -> None:
+    detector = BlinkDetector()
+    detector.update(0.9, 0.9, 0)
+    detector.update(0.9, 0.9, 2)
+    assert not detector.update(0.1, 0.9, 2.1)
+    assert not detector.update(0.9, 0.9, 2.2)
+    assert not detector.update(0.9, 0.9, 3.1)
+    assert not detector.update(0.4, 0.4, 3.2)
+    assert not detector.update(0.4, 0.4, 5)
+    assert not detector.update(0.1, 0.1, 5.1)
+
+
+def test_reliable_pause_is_still_available_after_partial_closure() -> None:
+    detector = BlinkDetector()
+    detector.update(0.9, 0.9, 0)
+    detector.update(0.1, 0.9, 2)
+    detector.update(0.9, 0.9, 2.1)
+    assert detector.update(0.9, 0.9, 5.2) == (Gesture.PAUSE_TRACKING,)
+    assert detector.update(0.1, 0.1, 5.3) == ()

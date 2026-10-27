@@ -13,14 +13,19 @@ import numpy as np
 
 from eyecontrol.actions.blink import BlinkThresholds
 from eyecontrol.actions.cursor import PyAutoGuiCursor
+from eyecontrol.actions.head import head_angles
+from eyecontrol.actions.head_pointer import HeadPointerConfig
 from eyecontrol.daemon.accuracy import AccuracyCheck
 from eyecontrol.daemon.activity import TaskActivity
 from eyecontrol.daemon.core import DaemonCore
 from eyecontrol.daemon.dashboard import DashboardServer
 from eyecontrol.daemon.motion import MotionConfig
+from eyecontrol.daemon.notes import NotesStore
 from eyecontrol.daemon.safety import SafetyHotkey
+from eyecontrol.daemon.screen_context import ScreenContext
 from eyecontrol.daemon.service import DaemonService
 from eyecontrol.daemon.socket_server import SocketServer
+from eyecontrol.daemon.status_panel import StatusPanel
 from eyecontrol.gaze.calibration import GazeCalibration
 from eyecontrol.gaze.features import extract_gaze_features
 
@@ -81,6 +86,12 @@ def load_calibration(path: Path, width: int, height: int) -> tuple[GazeCalibrati
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dry-run", action="store_true")
+    parser.add_argument("--tracking-mode", choices=("head", "gaze"), default="head")
+    parser.add_argument("--head-speed", type=float, default=45.0, help="pixels/sec per degree")
+    parser.add_argument("--head-dead-zone", type=float, default=3.0, help="neutral zone in degrees")
+    parser.add_argument(
+        "--no-status-panel", action="store_true", help="disable native floating HUD"
+    )
     parser.add_argument("--camera", type=int, default=0)
     parser.add_argument("--socket", default="/tmp/handsfree-bob.sock")
     parser.add_argument("--calibration", type=Path, default=ROOT / "models/gaze_calibration.json")
@@ -108,6 +119,11 @@ def main() -> None:
     parser.add_argument("--enable-voice", action="store_true", help="enable local voice commands")
     parser.add_argument("--dashboard", action="store_true", help="serve the local browser task UI")
     parser.add_argument("--dashboard-port", type=int, default=8765)
+    parser.add_argument(
+        "--disable-head-gestures",
+        action="store_true",
+        help="disable nod-to-toggle-gaze and head-turn-to-switch-app gestures",
+    )
     parser.add_argument("--audio-device", help="sounddevice microphone name")
     parser.add_argument(
         "--debug-blink",
@@ -136,9 +152,12 @@ def main() -> None:
     from eyecontrol.tracking.face_landmarker import FaceLandmarker
 
     width, height = pyautogui.size()
-    calibration, status = load_calibration(args.calibration, width, height)
+    if args.tracking_mode == "gaze":
+        calibration, status = load_calibration(args.calibration, width, height)
+    else:
+        calibration, status = None, "Head steering enabled. Face forward for neutral capture."
     print(status)
-    if args.accuracy_targets and calibration is None:
+    if args.accuracy_targets and args.tracking_mode == "gaze" and calibration is None:
         parser.error("accuracy check requires a valid calibration; run spike1_calibrate.py first")
     motion = MotionConfig(
         freeze_score=args.freeze_score,
@@ -167,16 +186,28 @@ def main() -> None:
         blink=blink,
         dwell_seconds=args.dwell_seconds,
         dwell_radius=args.dwell_radius,
+        tracking_mode=args.tracking_mode,
+        head_config=HeadPointerConfig(speed=args.head_speed, dead_zone_degrees=args.head_dead_zone),
     )
     dry_run = args.dry_run or bool(args.accuracy_targets)
+    core.dry_run = dry_run
     voice = None
+    runner = None
     activity = TaskActivity()
+    screen_context = ScreenContext(allowed=lambda: service.task_allowed())
     if args.enable_voice:
+        from eyecontrol.voice.acp import BobSessionRunner
         from eyecontrol.voice.audio import SoundDeviceAudioSource
-        from eyecontrol.voice.bob import BobCommandRunner, BobVoiceController
+        from eyecontrol.voice.bob import BobVoiceController
         from eyecontrol.voice.stt import FasterWhisperTranscriber
         from eyecontrol.voice.typing import TextTyper
 
+        runner = BobSessionRunner(
+            ROOT,
+            activity=activity,
+            screen_context=screen_context,
+            can_continue=lambda: service.task_allowed(),
+        )
         voice = BobVoiceController(
             audio=SoundDeviceAudioSource(
                 device=args.audio_device,
@@ -188,11 +219,21 @@ def main() -> None:
             ),
             transcriber=FasterWhisperTranscriber(),
             typer=TextTyper(),
-            runner=BobCommandRunner(ROOT, activity=activity),
+            runner=runner,
+            background_tasks=True,
             debug_transcripts=args.debug_voice,
             activity=activity,
+            on_tracking_command=lambda command: service.tracking_control(command),
         )
-    service = DaemonService(core, PyAutoGuiCursor(dry_run=dry_run), voice=voice, activity=activity)
+    notes = NotesStore()
+    service = DaemonService(
+        core,
+        PyAutoGuiCursor(dry_run=dry_run),
+        voice=voice,
+        activity=activity,
+        notes=notes,
+        screen_context=screen_context,
+    )
     quartz: Any = Quartz
     key_state = quartz.CGEventSourceKeyState
     session_state = quartz.kCGEventSourceStateCombinedSessionState
@@ -202,7 +243,9 @@ def main() -> None:
         service.request("pause", {})
 
     safety = SafetyHotkey(
-        lambda: bool(key_state(session_state, 100)), service.toggle_pause, pause_on_hotkey_error
+        lambda: bool(key_state(session_state, 100)),
+        lambda: service.toggle_pause("Global F8 hotkey"),
+        pause_on_hotkey_error,
     )
     accuracy = (
         AccuracyCheck(width, height, args.accuracy_targets, args.seed)
@@ -211,22 +254,31 @@ def main() -> None:
     )
     print("F8 (or Fn+F8): global pause/resume; P in preview: pause/resume; Q/Esc or Ctrl+C: exit")
     print("Hold both eyes closed for 3 s to pause.")
+    if args.tracking_mode == "head":
+        print(
+            "Head steering: face forward and hold still 1s; turn to steer, neutral to stop. "
+            "Mouth open then close clicks. R recenters. Nod/shake and wink clicks are disabled."
+        )
     if args.enable_voice:
         print(
             "Voice ready, not recording. In the camera window, V starts/stops recording; "
             "or close both eyes for 1.5 to under 3 seconds, then reopen."
         )
         print(
-            "Speak only while LISTENING. Stop recording to transcribe, then use a "
-            "0.45-to-under-3-second blink to approve a pending Bob command."
+            "Speak only while LISTENING. Stopping recording sends Bob commands immediately; "
+            "no blink approval. Screen capture refreshes every 2s while Bob works. "
+            "Screen Recording permission is required; content may reach Bob's provider."
         )
     else:
         print("Voice disabled; pass --enable-voice to enable microphone and Bob commands.")
     print(f"Blink settings: {asdict(blink)}; motion settings: {asdict(motion)}")
     camera = None
+    panel = None
     window = "Hands-Free Bob"
     service.start()
     try:
+        if not args.no_status_panel:
+            panel = StatusPanel()
         with (
             SocketServer(service, args.socket),
             DashboardServer(service, activity, args.dashboard_port, voice_enabled=args.enable_voice)
@@ -255,8 +307,15 @@ def main() -> None:
                 now = monotonic()
                 gaze = None
                 scores = None
+                pose = None
+                mouth_score = None
                 if result is not None:
+                    if args.tracking_mode == "head":
+                        pose = result.head_rotation
+                    elif not args.disable_head_gestures:
+                        pose = head_angles(result.landmarks)
                     blendshapes = result.blendshapes
+                    mouth_score = blendshapes.get("jawOpen")
                     if "eyeBlinkLeft" in blendshapes and "eyeBlinkRight" in blendshapes:
                         scores = (blendshapes["eyeBlinkRight"], blendshapes["eyeBlinkLeft"])
                     if calibration is not None:
@@ -264,8 +323,17 @@ def main() -> None:
                             gaze = calibration.predict(extract_gaze_features(result.landmarks))
                         except (ValueError, RuntimeError):
                             gaze = None
-                service.frame(gaze, scores, now)
+                service.frame(
+                    gaze,
+                    scores,
+                    now,
+                    head_pose=pose,
+                    mouth_score=mouth_score,
+                    cursor_position=pyautogui.position() if args.tracking_mode == "head" else None,
+                )
                 state = service.snapshot()
+                if panel is not None:
+                    panel.update(state, activity.snapshot(), notes.snapshot())
                 if blink_diagnostics is not None:
                     blink_diagnostics.update(state, scores, now)
                 if accuracy:
@@ -291,43 +359,96 @@ def main() -> None:
                     canvas = frame
                 label = (
                     f"{state['mode']} | {state['blink_state']} | "
-                    f"dwell {state['dwell_progress']:.0%}"
+                    f"{args.tracking_mode} {'ON' if state['tracking_enabled'] else 'OFF'}"
                 )
                 cv2.putText(
-                    canvas, label, (16, 30), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 1
+                    canvas, label, (16, 36), cv2.FONT_HERSHEY_SIMPLEX, 0.8, (255, 255, 255), 2
                 )
                 if args.enable_voice:
                     voice_hint = (
-                        "LISTENING: speak, then press V / long blink to submit"
+                        "LISTENING: speak; V / 2s blink to stop"
                         if state["mode"] == "listening"
                         else "Voice: V / 1.5-3s blink to start; reopen eyes"
                     )
                     if state["paused"]:
                         voice_hint = "Voice paused: F8 or P to resume"
                     elif state["approval_pending"]:
-                        voice_hint = "APPROVE BOB: close eyes 0.45-3s, reopen; hold 3s to cancel"
+                        voice_hint = "APPROVE BOB: 1s blink; 3s hold cancels"
+                    hint_scale = min(
+                        0.85,
+                        0.85
+                        * (canvas.shape[1] - 32)
+                        / max(
+                            1, cv2.getTextSize(voice_hint, cv2.FONT_HERSHEY_SIMPLEX, 0.85, 2)[0][0]
+                        ),
+                    )
                     cv2.putText(
                         canvas,
                         voice_hint,
                         (16, canvas.shape[0] - 20),
                         cv2.FONT_HERSHEY_SIMPLEX,
-                        0.5,
+                        hint_scale,
                         (0, 230, 255),
-                        1,
+                        2,
                     )
                 if scores:
                     cv2.putText(
                         canvas,
                         f"L {scores[0]:.2f} R {scores[1]:.2f} | "
-                        f"closed {state['closure_seconds']:.1f}s | frozen {state['frozen']}",
-                        (16, 55),
+                        f"mouth {mouth_score or 0:.2f} | frozen {state['frozen']}",
+                        (16, 65),
                         cv2.FONT_HERSHEY_SIMPLEX,
                         0.6,
                         (255, 255, 255),
                         1,
                     )
-                if state["paused"] or not state["calibrated"]:
-                    banner = "PAUSED" if state["paused"] else "NO CALIBRATION - GAZE DISABLED"
+                task_state = activity.snapshot()
+                command_text = str(task_state["message"])
+                if state["approval_pending"] and task_state["transcript"]:
+                    command_text = f"Approve request: {task_state['transcript']}"
+                if state["last_command"] not in ("Ready", "Recording started", "Recording stopped"):
+                    command_text = f"{state['last_command']} | {command_text}"
+                # Wrap text to the camera width so long task/status messages stay visible.
+                words = command_text.split()
+                lines: list[str] = []
+                line = ""
+                for word in words:
+                    candidate = f"{line} {word}".strip()
+                    if (
+                        cv2.getTextSize(candidate, cv2.FONT_HERSHEY_SIMPLEX, 0.75, 2)[0][0]
+                        > (canvas.shape[1] - 32)
+                        and line
+                    ):
+                        lines.append(line)
+                        line = word
+                    else:
+                        line = candidate
+                if line:
+                    lines.append(line)
+                for index, text in enumerate(lines[:3]):
+                    y = max(150, canvas.shape[0] - 130) + index * 30
+                    cv2.putText(canvas, text, (16, y), cv2.FONT_HERSHEY_SIMPLEX, 0.75, (0, 0, 0), 5)
+                    cv2.putText(
+                        canvas,
+                        text,
+                        (16, y),
+                        cv2.FONT_HERSHEY_SIMPLEX,
+                        0.75,
+                        (255, 255, 255),
+                        2,
+                    )
+                if (
+                    state["paused"]
+                    or (args.tracking_mode == "gaze" and not state["calibrated"])
+                    or (args.tracking_mode == "head" and not state["head_ready"])
+                ):
+                    banner = (
+                        "PAUSED"
+                        if state["paused"]
+                        else "HEAD: HOLD NEUTRAL 1 SECOND"
+                        if args.tracking_mode == "head"
+                        else "NO CALIBRATION - GAZE DISABLED"
+                    )
                     cv2.putText(
                         canvas, banner, (16, 85), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 80, 255), 2
                     )
@@ -357,7 +478,9 @@ def main() -> None:
                 if key in (ord("q"), 27):
                     break
                 if key == ord("p"):
-                    service.toggle_pause()
+                    service.toggle_pause("P key in camera preview")
+                if key in (ord("r"), ord("R")):
+                    service.tracking_control("recenter tracking")
                 if key in (ord("v"), ord("V")):
                     print("Voice: V received in camera preview.", flush=True)
                     handle_voice_key(service, args.enable_voice)
@@ -368,8 +491,14 @@ def main() -> None:
     finally:
         safety.close()
         service.close()
+        if voice is not None:
+            voice.close()
+        if runner is not None:
+            runner.close()
         if camera is not None:
             camera.release()
+        if panel is not None:
+            panel.close()
         cv2.destroyAllWindows()
 
 

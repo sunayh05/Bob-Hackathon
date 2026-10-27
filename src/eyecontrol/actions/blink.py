@@ -50,7 +50,13 @@ class BlinkDetector:
         self._bilateral_start: float | None = None
         self._last_timestamp: float | None = None
         self._pause_emitted = False
+        self._pause_start: float | None = None
+        self._last_confident_closure: float | None = None
         self.last_closure_seconds = 0.0
+
+    @property
+    def eyes_closed(self) -> bool:
+        return any(self._closed.values())
 
     @property
     def closure_seconds(self) -> float:
@@ -96,23 +102,42 @@ class BlinkDetector:
             if self._bilateral_start is None:
                 self._bilateral_start = min(starts)
 
+        confidently_closed = min(scores.values()) >= self.thresholds.close_score
+        pause_duration = 0.0 if self._pause_start is None else timestamp - self._pause_start
+        release_completes_pause = (
+            not any(self._closed.values())
+            and self._last_confident_closure is not None
+            and timestamp - self._last_confident_closure <= 0.15
+            and pause_duration >= self.thresholds.pause_seconds
+        )
+        if confidently_closed:
+            if self._pause_start is None:
+                self._pause_start = timestamp
+            self._last_confident_closure = timestamp
+        elif not release_completes_pause:
+            self._pause_start = None
+            self._last_confident_closure = None
+
         events: list[Gesture] = []
         if self._bilateral_start is not None:
             duration = timestamp - self._bilateral_start
             if (
-                all(self._closed.values())
-                and duration >= self.thresholds.pause_seconds
+                (confidently_closed or release_completes_pause)
+                and pause_duration >= self.thresholds.pause_seconds
                 and not self._pause_emitted
             ):
                 self.last_closure_seconds = duration
                 self._pause_emitted = True
+                self._pause_start = None
+                self._last_confident_closure = None
                 return (Gesture.PAUSE_TRACKING,)
             if not any(self._closed.values()):
                 self.last_closure_seconds = duration
                 if self._pause_emitted:
                     self._pause_emitted = False
                 elif duration >= self.thresholds.pause_seconds:
-                    events.append(Gesture.PAUSE_TRACKING)
+                    # Ambiguous overlong closures are neither pause nor recording commands.
+                    pass
                 elif duration >= self.thresholds.very_long_blink_seconds:
                     events.append(Gesture.VERY_LONG_BLINK)
                 elif duration >= self.thresholds.long_blink_seconds:
@@ -120,6 +145,8 @@ class BlinkDetector:
                 else:
                     events.append(Gesture.BLINK)
                 self._bilateral_start = None
+                self._pause_start = None
+                self._last_confident_closure = None
             return tuple(events)
 
         for side, duration in released:

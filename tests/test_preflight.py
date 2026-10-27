@@ -68,3 +68,16 @@ def test_voice_check_reports_import_failure() -> None:
 
     assert not check_voice_imports(missing_import).passed
     assert check_voice_imports(lambda _: object()).passed
+
+
+def test_head_preflight_never_loads_eye_calibration(tmp_path, monkeypatch) -> None:
+    def forbidden(*args):
+        raise AssertionError("head mode must not check eye calibration or screen size")
+
+    monkeypatch.setattr(preflight, "check_calibration", forbidden)
+    monkeypatch.setattr(preflight, "current_screen_size", forbidden)
+    monkeypatch.setattr(
+        preflight, "check_voice_imports", lambda: preflight.Check("Voice", True, "", "")
+    )
+    checks = preflight.run_checks(tmp_path)
+    assert any(check.name == "Head tracking" and check.passed for check in checks)

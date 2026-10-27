@@ -166,7 +166,9 @@ def current_screen_size() -> tuple[int, int] | None:
         return None
 
 
-def run_checks(repo: Path, socket_path: Path = SOCKET_PATH) -> list[Check]:
+def run_checks(
+    repo: Path, socket_path: Path = SOCKET_PATH, *, tracking_mode: str = "head"
+) -> list[Check]:
     model_path = repo / "models" / "face_landmarker.task"
     calibration_path = repo / "models" / "gaze_calibration.json"
     return [
@@ -176,7 +178,14 @@ def run_checks(repo: Path, socket_path: Path = SOCKET_PATH) -> list[Check]:
             "Face model",
             "Run `uv run python scripts/download_model.py`.",
         ),
-        check_calibration(calibration_path, current_screen_size()),
+        check_calibration(calibration_path, current_screen_size())
+        if tracking_mode == "gaze"
+        else Check(
+            "Head tracking",
+            True,
+            "No eye calibration required; neutral captured at runtime.",
+            "",
+        ),
         check_bob(),
         check_socket(socket_path),
         check_voice_imports(),
@@ -192,8 +201,9 @@ def main() -> int:
         help="repository root (defaults to the parent of scripts/)",
     )
     parser.add_argument("--socket", type=Path, default=SOCKET_PATH)
+    parser.add_argument("--tracking-mode", choices=("head", "gaze"), default="head")
     args = parser.parse_args()
-    checks = run_checks(args.repo, args.socket)
+    checks = run_checks(args.repo, args.socket, tracking_mode=args.tracking_mode)
     for check in checks:
         status = "PASS" if check.passed else "FAIL"
         print(f"{status} {check.name}: {check.detail}")

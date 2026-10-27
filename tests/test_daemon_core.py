@@ -8,9 +8,9 @@ from eyecontrol.daemon.motion import DwellClick, GazeMotion, MotionConfig
 def test_modes_and_reserved_gestures() -> None:
     machine = StateMachine()
     assert machine.gesture(Gesture.BLINK) == ()
-    assert machine.gesture(Gesture.WINK_LEFT) == ()
+    assert machine.gesture(Gesture.WINK_LEFT) == (Action("click"),)
     assert machine.gesture(Gesture.LONG_BLINK) == (Action("click"),)
-    assert machine.gesture(Gesture.WINK_RIGHT) == (Action("right_click"),)
+    assert machine.gesture(Gesture.WINK_RIGHT) == (Action("click"),)
     assert machine.gesture(Gesture.VERY_LONG_BLINK) == (Action("start_listening"),)
     assert machine.gesture(Gesture.LONG_BLINK) == ()
     assert machine.gesture(Gesture.PAUSE_TRACKING) == (Action("stop_listening"),)

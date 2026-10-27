@@ -1,5 +1,127 @@
 # Three-minute demo
 
+## Current automatic-session rehearsal (supersedes approval steps below)
+
+Live ACP/model/screen-capture behavior is unverified. Automated coverage uses a
+fake Bob executable, synthetic images and no hardware/network.
+
+1. Enable Camera, Microphone, Accessibility, Input Monitoring and **Screen
+   Recording** for the launching Terminal/VS Code. Hide private windows.
+2. Launch with the command below. Face forward for one second, turn left/right:
+   confirm left steers left and right steers right. Mouth-open/close clicks.
+3. Record “toggle off”, stop capture, confirm OFF. Repeat: it must stay OFF.
+   Record “toggle on” twice: it must stay ON without repeated neutral resets.
+   Ordinary head movement must not toggle state. Test separate browser buttons.
+4. Record “Command, open Safari and search Google for Python lists”, then stop.
+   Bob should start immediately, without a blink or permission prompt. Confirm
+   actual navigation and that Bob describes the resulting screen accurately.
+5. Ask a multi-step follow-up referring to the previous task. Confirm session
+   context is retained. The response and tool status should remain visible while
+   working. Incomplete work gets at most three attempts, not an infinite loop.
+6. During a task, F8 pause: capture/ACP work should stop; it must not start a
+   continuation. Resume permits new tasks but does not silently restart cancelled work.
+7. Test missing Screen Recording permission in a safe rehearsal: the task must
+   error before running with an imaginary/blank screenshot. Restart the launcher
+   after restoring permission.
+8. Rehearse the learning-notes example below with **no approval blink**. Task
+   presets also execute immediately. `--dry-run` prevents OS pointer/navigation
+   effects, not Bob edits, screen capture, public website access or provider usage.
+
+## Current head-first demo (supersedes eye-calibration steps below)
+
+```sh
+uv run python scripts/run_daemon.py --dry-run --enable-voice --dashboard \
+  --audio-device "MacBook Pro Microphone"
+```
+
+1. Face forward and hold still for one second; the top-right floating HUD changes
+   from neutral capture to ready. No nine-point eye calibration is required.
+2. Check dry-run steering, then restart without `--dry-run` in a safe desktop
+   session. Turn to steer and return neutral to stop. If direction/speed is wrong,
+   pause and report it rather than attempting sensitive targets.
+3. Open your mouth deliberately for about half a second, then close to click
+   once. Brief speech-like openings and very long holds should not click.
+4. Record “tracking off” using blink/V start/stop; head and mouth must stop
+   controlling the pointer. Record “tracking on”; neutral capture restarts.
+   Neither command should invoke Bob or type into another app.
+5. Say “recenter tracking” with the same push-to-talk flow if your resting pose
+   changes. Preview R and the browser button are backups.
+6. Give a Bob task and stop capture to send immediately.
+   Mouth/head cannot click or steer during processing/result narration.
+7. Test face loss, F8 pause and ordinary movement rejection before relying on
+   live input. Keep the HUD visible over a second app/Space; the browser retains
+   longer transcripts/results. No screenshot is needed for either UI.
+
+Head pointer/mouth behavior still needs live testing by the presenter. The
+native HUD itself was smoke-tested with synthetic data, not a live Bob task.
+Legacy gaze calibration instructions below require `--tracking-mode gaze`.
+
+## Learning desk rehearsal (live voice/Bob flow unverified)
+
+1. Restart with `--enable-voice --dashboard`, open the full printed token-bearing
+   dashboard URL, and check the new icons and **Bob's response / Saved notes** tabs.
+2. Record: “Command, open https://docs.python.org/3/tutorial/datastructures.html,
+   teach me how Python lists work, and save concise notes with an example.”
+3. Stop recording to send immediately. Check the transcript; pause promptly on
+   incorrect recognition. Public website/model access and screen context are enabled.
+4. Verify the browser opens the page, Bob provides an explanation citing the URL,
+   and **Saved notes** gains one note with key points/example/source. Check the
+   HUD's response and latest-note preview. A browser-open confirmation alone
+   does not establish that the page was read.
+5. Ask a second explanation **without** asking to save. The response should
+   change but the notes count should not.
+6. Stop/restart the daemon and reopen its new dashboard URL. Verify the note
+   remains, while transient transcript/activity reset. Notes live at
+   `~/.handsfree-bob/notes.json`; do not store secrets in them.
+7. Test a private URL or unsupported PDF: it should report a reading failure,
+   not invent a successful lesson/save. Use a public static page as fallback;
+   signed-in and JavaScript-only sites are unsupported.
+
+Automated tests mock webpage access/Bob. UI previews use clearly labelled
+synthetic notes and a temporary store, not live learning or the presenter's notes.
+
+## Optional dashboard presentation
+
+For the newer laptop controls and gesture reference, see [COMMANDS.md](./COMMANDS.md).
+Before demoing real input: in dry-run wink each eye and check `DRY RUN click()`;
+face forward with eyes open for one second, nod and return to check Gaze OFF/ON;
+turn your head to one side and return to check `DRY RUN switch_app()`.
+Ordinary motion, winks during approval, and head gestures during recording must
+not approve or switch apps. Then test one real app/tab operation in a safe
+browser window with dry-run disabled. For screenshot rehearsal, hide sensitive
+content, grant Screen Recording, explicitly request capture and verify Bob
+receives an image. None of these live checks was performed by the assistant.
+
+Start with `uv run python scripts/run_daemon.py --dry-run --enable-voice --dashboard`.
+Open the full token-bearing dashboard URL printed by the daemon. Select
+**Explain sorter** for a read-only rehearsal, read the pending request, then
+blink to approve. Next select **Improve tests** to demonstrate actual demo
+file edits, final result and observed changed-file names. Verify tests separately
+in a terminal; the UI does not claim to execute tests. Start/stop recording also
+works from the dashboard or the usual bilateral blink. Pause cancels pending
+work. Active ACP work is cancelled; in-flight OS input may finish.
+
+The optional 1.5-second pointer-dwell checkbox selects buttons once per entry.
+It is off by default and ignores hidden browser pages. Test with the physical
+mouse first, then with real gaze injection only on a safe desktop. In dry-run,
+gaze does not move the OS pointer. Keep V and preview P / global F8 as backups.
+The dashboard link grants access to local task data/control: do not share it.
+Task text and results stay in daemon memory until restart, not in new log files.
+
+### Gaze stabilization rehearsal
+
+Stop the daemon before recalibrating. The calibration script now gives one
+second settling per target, collects 60 samples with open eyes, and prints a
+warning if held-out error exceeds 10% of the smaller screen dimension. Do not
+interpret a saved calibration as proof of accurate clicking.
+
+The daemon's new defaults use a 5-sample median, `min_cutoff=0.7`, `beta=0.001`
+and an 18-pixel dead zone. Compare the same seat/display/lighting with the
+former `--median-window 1 --min-cutoff 1 --beta 0.01 --dead-zone 8` settings.
+Use the accuracy protocol for two seeds before deciding the new settings
+improve your live accuracy. Stronger smoothing can feel slower and cannot
+remove consistent gaze offset or compensate for head movement.
+
 This script uses the isolated `demo/` scratch folder. The hands-free Bob mode
 allows edits only there and does not expose shell-command tools. A deliberate
 long blink is required to approve each recognized voice request. Do not approve

@@ -31,6 +31,9 @@ class FakeCursor:
     def scroll(self, dy: int) -> None:
         self.calls.append(("scroll", dy))
 
+    def switch_app(self) -> None:
+        self.calls.append(("switch_app",))
+
 
 class FakeVoice:
     def __init__(self) -> None:
@@ -138,9 +141,17 @@ def test_all_contract_methods(running: tuple[Path, DaemonService, FakeCursor, Fa
         "result": {
             "mode": "cursor",
             "paused": False,
+            "pause_reason": "",
             "calibrated": False,
             "gaze": None,
             "dwell_seconds": 1.0,
+            "gaze_enabled": True,
+            "last_command": "Ready",
+            "dry_run": False,
+            "tracking_mode": "gaze",
+            "tracking_enabled": True,
+            "head_ready": False,
+            "mouth_open": False,
         },
     }
     for method, params in [

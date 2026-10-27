@@ -14,12 +14,18 @@ class TaskActivity:
             "transcript": "",
             "result": "",
             "changed_files": [],
+            "tool_calls": None,
         }
         self._events: deque[dict[str, object]] = deque(maxlen=40)
 
     def update(self, **fields: object) -> None:
         with self._lock:
-            self._state.update(fields)
+            self._state.update(
+                {
+                    key: value[:20000] if isinstance(value, str) else value
+                    for key, value in fields.items()
+                }
+            )
             if "message" in fields:
                 self._events.append({"time": time(), "message": str(fields["message"])[:2000]})
 
@@ -29,4 +35,10 @@ class TaskActivity:
 
     def busy(self) -> bool:
         with self._lock:
-            return self._state["stage"] in ("queued", "prompting", "running", "transcribing")
+            return self._state["stage"] in (
+                "queued",
+                "prompting",
+                "running",
+                "transcribing",
+                "speaking",
+            )

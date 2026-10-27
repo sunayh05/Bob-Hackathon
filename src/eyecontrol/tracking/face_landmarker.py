@@ -8,6 +8,8 @@ from pathlib import Path
 import mediapipe as mp
 import numpy as np
 
+from eyecontrol.actions.head_pointer import rotation_angles
+
 
 @dataclass(frozen=True)
 class TrackingResult:
@@ -15,6 +17,7 @@ class TrackingResult:
 
     landmarks: tuple[tuple[float, float, float], ...]
     blendshapes: dict[str, float]
+    head_rotation: tuple[float, float] | None = None
 
 
 class FaceLandmarker:
@@ -30,6 +33,7 @@ class FaceLandmarker:
             running_mode=mp.tasks.vision.RunningMode.VIDEO,
             num_faces=1,
             output_face_blendshapes=True,
+            output_facial_transformation_matrixes=True,
         )
         self._landmarker = mp.tasks.vision.FaceLandmarker.create_from_options(options)
 
@@ -47,7 +51,10 @@ class FaceLandmarker:
             category.category_name: float(category.score)
             for category in (result.face_blendshapes[0] if result.face_blendshapes else ())
         }
-        return TrackingResult(landmarks=landmarks, blendshapes=blendshapes)
+        transforms = result.facial_transformation_matrixes
+        # Input frames are already mirrored; a second yaw reversal inverts steering.
+        pose = rotation_angles(transforms[0]) if len(transforms) else None
+        return TrackingResult(landmarks=landmarks, blendshapes=blendshapes, head_rotation=pose)
 
     def close(self) -> None:
         self._landmarker.close()

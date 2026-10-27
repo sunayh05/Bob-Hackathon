@@ -69,7 +69,8 @@ def test_calibration_absent_invalid_and_wrong_screen(tmp_path: Path) -> None:
 def test_hotkey_once_per_press() -> None:
     pressed = [False]
     calls: list[str] = []
-    safety = SafetyHotkey(lambda: pressed[0], lambda: calls.append("toggle"))
+    now = [0.0]
+    safety = SafetyHotkey(lambda: pressed[0], lambda: calls.append("toggle"), clock=lambda: now[0])
     safety.poll()
     pressed[0] = True
     safety.poll()
@@ -77,9 +78,22 @@ def test_hotkey_once_per_press() -> None:
     assert calls == ["toggle"]
     pressed[0] = False
     safety.poll()
+    now[0] += 0.2
+    safety.poll()
     pressed[0] = True
     safety.poll()
     assert calls == ["toggle", "toggle"]
+
+
+def test_hotkey_release_noise_does_not_repeat_toggle() -> None:
+    pressed, now, calls = [True], [0.0], []
+    safety = SafetyHotkey(lambda: pressed[0], lambda: calls.append("toggle"), clock=lambda: now[0])
+    safety.poll()
+    for index in range(1, 21):
+        pressed[0] = index % 2 == 0
+        now[0] += 0.03
+        safety.poll()
+    assert calls == ["toggle"]
 
 
 def test_accuracy_known_error_and_hit(tmp_path: Path) -> None:

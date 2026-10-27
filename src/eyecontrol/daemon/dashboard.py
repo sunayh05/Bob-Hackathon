@@ -81,6 +81,7 @@ class _Handler(BaseHTTPRequestHandler):
                 "daemon": self.server.service.snapshot(),
                 "task": self.server.activity.snapshot(),
                 "voice_enabled": self.server.voice_enabled,
+                "notes": self.server.service.notes.snapshot() if self.server.service.notes else [],
             }
             self._reply(200, json.dumps(data, allow_nan=False).encode())
             return
@@ -114,14 +115,24 @@ class _Handler(BaseHTTPRequestHandler):
                 stage = self.server.activity.snapshot()["stage"]
                 if action == "pause":
                     self.server.service.request("pause", {})
+                elif action in ("tracking_on", "tracking_off", "recenter_tracking"):
+                    if action != "tracking_off" and stage in (
+                        "running",
+                        "transcribing",
+                        "prompting",
+                        "queued",
+                        "speaking",
+                    ):
+                        raise ValueError("wait for the active operation to finish")
+                    self.server.service.tracking_control(action.replace("_", " "))
                 elif action == "resume":
-                    if stage in ("running", "transcribing", "prompting", "queued"):
+                    if stage in ("running", "transcribing", "prompting", "queued", "speaking"):
                         raise ValueError("wait for the active operation to finish")
                     self.server.service.request("resume", {})
                 else:
                     if not self.server.voice_enabled:
                         raise ValueError("restart the daemon with --enable-voice")
-                    if stage in ("running", "transcribing", "prompting", "queued"):
+                    if stage in ("running", "transcribing", "prompting", "queued", "speaking"):
                         raise ValueError("wait for the active operation to finish")
                     if action == "record":
                         if self.server.service.snapshot()["approval_pending"]:

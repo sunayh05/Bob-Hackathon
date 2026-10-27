@@ -28,3 +28,17 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 480px; overflo
 li { margin-bottom: 12px; line-height: 1.5; }
 footer { padding: 28px 0; line-height: 1.6; }
 @media (max-width: 900px) { main { grid-template-columns: 1fr; } body { padding: 16px; } }
+.icon { width: 24px; height: 24px; flex-shrink: 0; color: #88ded4; vertical-align: middle; }
+.button-title { display: flex; align-items: center; gap: 14px; }
+button .button-title { font-size: 1.35rem; font-weight: 700; margin: 0; }
+h2 .icon, h3 .icon { margin-right: 10px; }
+.view-tabs { display: flex; gap: 12px; margin: 20px 0; }
+.view-tabs button { min-height: 64px; flex: 1; padding: 12px; font-size: 1rem; text-align: center; }
+.view-tabs button[aria-selected="true"] { border-color: #88ded4; background: #245455; }
+.view-tabs button span { display: inline; font-size: .85rem; margin-left: 6px; }
+.note-card { border: 1px solid #3c5269; background: #101b2c; padding: 18px; border-radius: 16px; margin-bottom: 16px; }
+.note-card h3 { margin-top: 0; color: #b4f1e7; overflow-wrap: anywhere; }
+.note-card p { white-space: pre-wrap; overflow-wrap: anywhere; }
+.note-card a { color: #8dcbff; overflow-wrap: anywhere; }
+.note-card time { display: block; color: #a3b6cf; font-size: .8rem; margin-bottom: 12px; }
+[hidden] { display: none !important; }

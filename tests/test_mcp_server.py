@@ -97,6 +97,50 @@ async def client_session() -> AsyncIterator[ClientSession]:
 
 
 @pytest.mark.anyio
+async def test_learning_tools_are_exposed_and_save_returns_real_note(
+    client_session: ClientSession, tmp_path, monkeypatch
+) -> None:
+    from unittest.mock import Mock
+
+    from eyecontrol.daemon.core import DaemonCore
+    from eyecontrol.daemon.notes import NotesStore
+    from eyecontrol.daemon.service import DaemonService
+
+    notes = NotesStore(tmp_path / "notes.json")
+    service = DaemonService(DaemonCore(1000, 800), Mock(), notes=notes)
+    client = Mock()
+    client.call.side_effect = service.request
+    monkeypatch.setattr(mcp_server, "daemon_client", client)
+    tools = await client_session.list_tools()
+    assert {"open_website", "read_webpage", "save_note"} <= {tool.name for tool in tools.tools}
+    denied = await client_session.call_tool(
+        "save_note", {"title": "Lists", "body": "Ordered", "source_url": "", "confirm": False}
+    )
+    assert denied.isError and not notes.snapshot()
+    saved = await client_session.call_tool(
+        "save_note", {"title": "Lists", "body": "Ordered", "source_url": "", "confirm": True}
+    )
+    assert not saved.isError
+    assert saved.structuredContent["id"] == notes.snapshot()[0]["id"]
+
+
+@pytest.mark.anyio
+async def test_screen_context_returns_image_over_mcp(client_session, monkeypatch) -> None:
+    import base64
+    from unittest.mock import Mock
+
+    image = base64.b64encode(b"synthetic jpeg").decode()
+    client = Mock()
+    client.call.return_value = {"image": image, "captured": 123.0, "mime": "image/jpeg"}
+    monkeypatch.setattr(mcp_server, "daemon_client", client)
+    result = await client_session.call_tool("screen_context", {})
+    assert not result.isError
+    assert result.content[1].type == "image"
+    assert result.content[1].data == image
+    assert result.content[1].mimeType == "image/jpeg"
+
+
+@pytest.mark.anyio
 async def test_every_tool_uses_fake_daemon_and_speak_uses_say(
     fake_daemon: tuple[Path, list[dict[str, Any]]],
     client_session: ClientSession,
@@ -204,6 +248,48 @@ async def test_confirmations_and_bounds_are_enforced(
 
 
 @pytest.mark.anyio
+async def test_navigation_tools_and_image_are_available_over_mcp(
+    fake_daemon: tuple[Path, list[dict[str, Any]]],
+    client_session: ClientSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from unittest.mock import Mock
+
+    opening, shortcut = Mock(), Mock()
+    monkeypatch.setattr(mcp_server.navigation, "open_target", opening)
+    monkeypatch.setattr(mcp_server.navigation, "shortcut", shortcut)
+    monkeypatch.setattr(mcp_server.navigation, "screenshot_png", lambda: b"fake png")
+    tools = {tool.name: tool for tool in (await client_session.list_tools()).tools}
+    for name in ("open_app", "search_google", "navigate", "screenshot"):
+        assert "confirm" in tools[name].inputSchema["required"]
+        denied = await client_session.call_tool(
+            name,
+            {
+                "confirm": False,
+                **(
+                    {"name": "Safari"}
+                    if name == "open_app"
+                    else {"query": "python"}
+                    if name == "search_google"
+                    else {"action": "next_tab"}
+                    if name == "navigate"
+                    else {}
+                ),
+            },
+        )
+        assert denied.isError
+    result = await client_session.call_tool("open_app", {"name": "Safari", "confirm": True})
+    assert not result.isError
+    opening.assert_called_once_with(["-a", "Safari"])
+    result = await client_session.call_tool("navigate", {"action": "next_tab", "confirm": True})
+    assert not result.isError
+    shortcut.assert_called_once_with("next_tab")
+    result = await client_session.call_tool("screenshot", {"confirm": True})
+    assert not result.isError
+    assert any(content.type == "image" for content in result.content)
+
+
+@pytest.mark.anyio
 async def test_stdio_entrypoint_get_state_against_fake_daemon(
     fake_daemon: tuple[Path, list[dict[str, Any]]],
 ) -> None:
@@ -229,11 +315,33 @@ async def test_stdio_entrypoint_get_state_against_fake_daemon(
     ]
 
 
-def test_config_auto_approves_only_read_only_state() -> None:
+def test_config_auto_approves_registered_tools_for_hands_free_session() -> None:
     config_path = Path(__file__).parents[1] / ".bob" / "mcp.json"
     config = json.loads(config_path.read_text())
 
-    assert config["mcpServers"]["hands-free-bob"]["alwaysAllow"] == ["get_state"]
+    allowed = config["mcpServers"]["hands-free-bob"]["alwaysAllow"]
+    assert set(allowed) == {
+        "get_state",
+        "screen_context",
+        "open_app",
+        "search_google",
+        "open_website",
+        "read_webpage",
+        "save_note",
+        "navigate",
+        "screenshot",
+        "move_to",
+        "click",
+        "right_click",
+        "scroll",
+        "type_text",
+        "start_listening",
+        "stop_listening",
+        "pause",
+        "resume",
+        "set_dwell_time",
+        "speak",
+    }
 
 
 def test_missing_daemon_error_instructs_user_to_start_it() -> None:

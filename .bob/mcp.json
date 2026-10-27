@@ -4,7 +4,12 @@
       "command": "uv",
       "args": ["run", "--directory", ".", "python", "-m", "mcp_server"],
       "cwd": ".",
-      "alwaysAllow": ["get_state"],
+      "alwaysAllow": [
+        "get_state", "screen_context", "open_app", "search_google", "open_website",
+        "read_webpage", "save_note", "navigate", "screenshot", "move_to", "click",
+        "right_click", "scroll", "type_text", "start_listening", "stop_listening",
+        "pause", "resume", "set_dwell_time", "speak"
+      ],
       "disabled": false
     }
   }

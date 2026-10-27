@@ -8,13 +8,13 @@ import subprocess
 from collections.abc import Callable
 from math import isfinite
 from pathlib import Path
-from threading import Lock
+from threading import Lock, Thread
 from time import monotonic
 
 from eyecontrol.daemon.activity import TaskActivity
 
 from .controller import AudioSource, PushToTalkVoiceController, TextSink, Transcriber
-from .router import ResultKind
+from .router import ResultKind, local_tracking_command
 
 MAX_SPEECH_CHARACTERS = 400
 MAX_SPEECH_WORDS = 60
@@ -32,7 +32,7 @@ class SpeechPlaybackError(BobCommandError):
     """Local speech failed, independently of Bob's execution result."""
 
 
-def _result_summary(output: str) -> str:
+def _result_summary(output: str, activity: TaskActivity | None = None) -> str:
     events: list[dict[str, object]] = []
     for line in output.splitlines():
         if not line.strip():
@@ -63,6 +63,8 @@ def _result_summary(output: str) -> str:
         count = stats.get("tool_calls")
         if isinstance(count, int) and not isinstance(count, bool):
             print(f"Voice: Bob reported {count} tool calls (not proof of file edits).", flush=True)
+            if activity is not None:
+                activity.update(tool_calls=count)
     print(f"Bob result:\n{summary.strip()}", flush=True)
     return summary.strip()
 
@@ -146,16 +148,16 @@ class BobCommandRunner:
             "hands-free",
             "--format",
             "json",
-            "--",
-            prompt,
         ]
+        arguments += ["--", prompt]
         before = self._demo_files() if self._activity is not None else {}
         if self._activity is not None:
             self._activity.update(
                 stage="running",
-                message="Approved. Bob Shell is working.",
+                message="Bob Shell is working.",
                 result="",
                 changed_files=[],
+                tool_calls=None,
             )
         try:
             result = subprocess.run(
@@ -180,14 +182,14 @@ class BobCommandRunner:
 
         if result.stderr.strip():
             print(f"Bob CLI diagnostics:\n{result.stderr.strip()}", flush=True)
-        summary = _result_summary(result.stdout)
+        summary = _result_summary(result.stdout, self._activity)
         if self._activity is not None:
             after = self._demo_files()
             changed = sorted(
                 name for name in before.keys() | after.keys() if before.get(name) != after.get(name)
             )
             self._activity.update(
-                stage="result",
+                stage="speaking",
                 message="Bob returned a result. Verify the edits and tests.",
                 result=summary[:20000],
                 changed_files=changed,
@@ -202,6 +204,8 @@ class BobCommandRunner:
             )
             if self._activity is not None:
                 self._activity.update(message=f"Bob returned; narration failed: {error}")
+        if self._activity is not None:
+            self._activity.update(stage="result")
         return summary
 
 
@@ -307,8 +311,17 @@ class BobVoiceController:
         speak: Callable[[str], None] = say,
         debug_transcripts: bool = False,
         activity: TaskActivity | None = None,
+        on_tracking_command: Callable[[str], None] | None = None,
+        auto_approve: bool = True,
+        background_tasks: bool = False,
     ) -> None:
         self._approval = BobApproval(runner, speak=speak, activity=activity)
+        self._runner = runner
+        self._auto_approve = auto_approve
+        self._speak = speak
+        self._background_tasks = background_tasks
+        self._task: Thread | None = None
+        self._on_tracking_command = on_tracking_command
         self._activity = activity
         self._typer = typer
         self._debug_transcripts = debug_transcripts
@@ -333,8 +346,17 @@ class BobVoiceController:
             print(f"Voice transcript ({kind}): {text!r}", flush=True)
 
     def _on_result(self, text: str, kind: ResultKind) -> None:
+        local = local_tracking_command(text)
+        if local is not None:
+            if self._on_tracking_command is None:
+                raise ValueError("local tracking control is not connected")
+            self._on_tracking_command(local)
+            print(f"Voice: {local.capitalize()} (local; Bob not called).", flush=True)
+            if self._activity is not None:
+                self._activity.update(stage="ready", message=f"{local.capitalize()} (local)")
+            return
         if kind == "command":
-            self._approval.request(text)
+            self.request_command(text)
         else:
             print(
                 "Voice: Dictation is not a Bob task. Begin a coding request with "
@@ -355,7 +377,40 @@ class BobVoiceController:
             self._activity.update(stage="ready", message="Capture processed. Ready.")
 
     def request_command(self, text: str) -> None:
-        self._approval.request(text)
+        if not self._auto_approve:
+            self._approval.request(text)
+            return
+        if self._background_tasks:
+            if self._task is not None and self._task.is_alive():
+                raise BobCommandError("Bob is already working on a task")
+            if self._activity is not None:
+                self._activity.update(stage="running", message="Sending task to Bob automatically.")
+            self._task = Thread(
+                target=self._run_command, args=(text,), name="bob-session", daemon=True
+            )
+            self._task.start()
+            return
+        self._run_command(text)
+
+    def _run_command(self, text: str) -> None:
+        print("Voice: Running Bob automatically (no blink approval).", flush=True)
+        try:
+            self._runner.run(text, approved=True)
+        except BobCommandError as error:
+            if self._activity is not None:
+                self._activity.update(stage="speaking", message=f"Bob failed: {error}")
+            print(f"Voice: Bob failed: {error}", flush=True)
+            try:
+                self._speak(f"Bob could not complete the command: {error}")
+            except SpeechPlaybackError as speech_error:
+                print(f"Voice: Error narration failed: {speech_error}", flush=True)
+            finally:
+                if self._activity is not None:
+                    self._activity.update(stage="error")
+
+    def close(self) -> None:
+        if self._task is not None:
+            self._task.join(timeout=5)
 
     def type_text(self, text: str) -> None:
         self._typer.type_text(text)

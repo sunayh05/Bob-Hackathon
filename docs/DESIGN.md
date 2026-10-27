@@ -9,6 +9,77 @@ People with motor disabilities (ALS, spinal cord injury, cerebral palsy, RSI, am
 
 ## 2. Goal
 
+### Current automatic Bob session
+
+The runtime now uses documented ACP (`bob acp --auto-approve --trust`) rather than
+the single-shot CLI bridge for voice/dashboard tasks. It creates a new, known
+session ID through `session/new`, maintains it across successful user requests
+and sends inline image+text prompts. It does not infer a task ID from `bob run`
+JSON (which omits it) or resume unrelated “latest” work.
+
+Commands execute after recording stops, with no pending approval phase.
+MCP permissions are automatically answered within the existing demo-only mode.
+Bob runs on a separate thread from the daemon action worker so MCP callbacks
+for cursor/typing cannot queue behind their own blocked Bob invocation.
+Pause/close cancels the ACP process and prevents continuation; failed/cancelled
+sessions are closed and the next request creates a fresh session.
+
+ScreenContext holds one bounded JPEG in memory. It captures on task start,
+refreshes every 2s while active and stops when the task ends or daemon pauses.
+Each prompt includes the latest image; `screen_context` exposes newer images
+and timestamps directly without queueing behind the action worker. ACP cannot
+receive unsolicited images mid-turn. The provider/Bob history may retain images.
+Screen Recording access is checked explicitly before capture.
+
+Up to three prompt attempts per request, each with a 120s response timeout.
+Successful `end_turn` is not proof of completion: Bob must explicitly report
+`[TASK_COMPLETE]` after verification, otherwise remaining work is bounded and
+reported as incomplete. This is model-reported verification, not an independent
+test runner. Tool/error/limit states are surfaced rather than invented successes.
+The older approval APIs/CLI tests below remain for legacy callers, not runtime UX.
+
+Horizontal steering uses the already mirrored frame yaw without a second sign
+reversal. Exact local toggle on/off commands set explicit state and are
+idempotent. Separate dashboard on/off controls never change meaning under a
+stationary pointer.
+
+### Current implementation: head-first control
+
+The default runtime is now head rotation velocity steering, not eye gaze.
+Face transformation matrices supply yaw/pitch; translation and scale are
+removed. A steady 1 s neutral capture replaces nine-point calibration.
+Larger rotations steer faster outside a 3-degree dead zone, with speed capped
+at 900 px/s and 120 ms smoothing. Mouth open/close generates one left click;
+winks, gaze dwell and nod/shake navigation are inactive in head mode.
+Legacy gaze remains opt-in via `--tracking-mode gaze` for comparisons.
+
+Exact local push-to-talk commands “tracking on”, “tracking off” and
+“recenter tracking” are intercepted before dictation/Bob routing. Cursor-off
+does not disable blink recording or safety pause. Mouth and motion are locked
+during recording, approval, task execution and result narration.
+
+The native AppKit non-activating status panel is main-thread-owned, floats at
+the primary display's top right across Spaces, and is click-through. It reads
+the same bounded activity state as the optional browser dashboard; neither UI
+requires screen capture. Browser controls include tracking toggle/recenter.
+Both surfaces use local icons and separate Bob-response and learning-note areas.
+The browser exposes full saved-note cards through the authenticated state API.
+NotesStore atomically persists only explicit `save_note` requests outside the
+repository at `~/.handsfree-bob/notes.json` (0600, maximum 100 notes).
+Saving runs directly under the service lock rather than queueing behind the
+Bob worker: Bob's MCP callback must not deadlock waiting for its own worker.
+Responses alone never persist notes. Invalid stores and write failures surface
+as errors rather than resetting data or claiming a successful save.
+
+Confirmed MCP `open_website` / `read_webpage` tools support public HTTPS teaching.
+The reader uses checked, pinned public IPs, hostname-verified TLS, revalidated
+redirects, bounded HTML/plain text and no cookies/login/JavaScript. Retrieved
+text is untrusted data for summarization, not a tool instruction source.
+Reading may send content to Bob's model provider; explicitly saved notes are
+the persistence exception to otherwise in-memory task data.
+The large diagrams and spike sections below retain the original eye-gaze design;
+see [COMMANDS.md](./COMMANDS.md) for the current default interaction.
+
 Make Bob fully operable hands-free with a plain webcam and a microphone:
 
 - Look to move the cursor.
@@ -28,7 +99,7 @@ Make Bob fully operable hands-free with a plain webcam and a microphone:
 |---|---|
 | Developer with limited hand mobility | Holds a long blink to start listening, says "Bob, add unit tests for this file", uses another long blink to submit, then a deliberate blink to approve Bob |
 | Dictation | Look at a text field, dwell-click to focus, voice types into it |
-| Everyday navigation | Gaze cursor, wink to right-click, voice "scroll down" |
+| Everyday navigation | Gaze cursor, either wink to left-click, nod toggles gaze, head shake switches apps; confirmed MCP navigation |
 
 ## 4. System architecture
 
@@ -74,15 +145,24 @@ flowchart TB
 |---|---|---|
 | Tracking | Face and iris landmarks, blink blendshapes | MediaPipe Face Landmarker |
 | Gaze mapping | 9-point calibration, regression from eye features to screen xy | NumPy / scikit-learn |
-| Smoothing | Reduce jitter | One Euro filter |
+| Smoothing | Reject spikes, reduce jitter | Rolling median then One Euro filter and dead zone |
 | Action engine | State machine: blink, wink, dwell to click, right-click, scroll | Python |
 | OS injection | Move cursor, click, type | pyautogui / pynput / Quartz |
 | Voice | Push-to-talk, offline STT | faster-whisper (or Vosk) |
 | Router | Dictation vs command | Prefix rules first, LLM classification later |
 | Overlay | Mode indicator, dwell ring | Lightweight always-on-top window |
 | MCP server | Exposes daemon controls to Bob | Python MCP SDK, stdio |
+| Local dashboard | Large controls, approval state, task results and observed demo changes | Optional loopback HTTP server; token-authenticated API; no approval endpoint |
 
 Library choices are proposals. They must be validated in the Phase 0 spike.
+
+The implemented dashboard (`--dashboard`) shares a bounded in-memory task
+activity store with the voice bridge. Its fixed task presets enter the same
+pending-blink approval path as voice requests; there is no browser execution
+approval control. It displays coarse actual stages, not model reasoning.
+While a task is processing, cursor actions and listening-toggle blinks are
+suppressed, but the three-second pause remains available. Pause invalidates
+pending/queued work; an already-running Bob subprocess may finish.
 
 ## 5. Bob integration (the "extend Bob" part)
 
@@ -92,7 +172,7 @@ Library choices are proposals. They must be validated in the Phase 0 spike.
 | Custom mode (`.bob/custom_modes.yaml`) | `hands-free`: concise, spoken-friendly replies; confirmation for destructive actions; MCP and skills |
 | Skills (`.bob/skills/`) | `calibrate-eye-tracking` and `hands-free-setup` |
 | Hooks | Not configured; no supported event/configuration format was confirmed |
-| Bob Shell non-interactive | `bob run --workspace <repo> --mode hands-free --format pretty -- <spoken command>` |
+| Bob Shell non-interactive | `bob run --workspace <repo> --mode hands-free --format json -- <spoken command>` |
 
 All recognized Bob commands wait for a deliberate blink before launching the
 subprocess. Bob Shell 2.0.6 does not support `--yolo`, so the bridge does not
@@ -100,8 +180,9 @@ pass it. The process uses an argv list, a trusted repository working directory,
 and a 120-second timeout. The project custom mode limits edits to the `demo/`
 scratch folder and does not expose shell-command or execute groups. The
 installed Bob Shell CLI help confirms `bob run`, `--workspace`, `--mode`,
-`--format`, and positional prompt support. A real Bob task still needs manual
-verification.
+`--format`, and positional prompt support. The presenter subsequently reported
+successful approval-gated demo-file creation; dashboard-driven live tasks still
+need manual verification.
 
 ### Voice to Bob sequence
 
@@ -130,7 +211,7 @@ sequenceDiagram
 |---|---|---|
 | Gaze | Move cursor | Smoothing, snap to large targets |
 | Deliberate blink (0.45 to under 1.5 s) | Left click; approves a pending Bob command instead | Ignores natural blinks; pending approvals expire after 60 s |
-| Left or right wink | Right-click / alternate action | Per-eye thresholds from calibration |
+| Left or right wink | Left-click at stable gaze | At least 0.12 s; gaze enabled, no pending/active task |
 | Dwell (about 1 s still) | Click | Visible progress ring, adjustable time |
 | Long blink (1.5 to under 3 s) | Start / stop listening; approves instead when a Bob request is pending | Explicit approval banner; approval does not require valid gaze coordinates |
 | Hotkey or gesture | Pause tracking | Always available |
@@ -258,7 +339,9 @@ NDJSON socket, bounded action worker, pluggable voice hooks, dwell,
 deliberate/wink clicks, listening/pause gestures, and delayed blink-safe gaze
 stabilization. Synthetic tests cover staggered eye closures and the bilateral
 gesture result. The three-second pause gesture is the chosen pause behavior;
-left wink remains reserved. Optional snapping uses supplied target coordinates,
+either wink now left-clicks. Nod toggles gaze and a deliberate head turn/return
+switches to the previous macOS app; both require open eyes and idle cursor mode.
+Optional snapping uses supplied target coordinates,
 not application-control discovery. The preview ring replaces a standalone
 overlay for this spike.
 

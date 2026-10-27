@@ -7,7 +7,7 @@ from pathlib import Path
 
 DEFAULT_SOCKET_PATH = Path(os.environ.get("HANDS_FREE_BOB_SOCKET", "/tmp/handsfree-bob.sock"))
 SOCKET_TIMEOUT_SECONDS = 2.0
-MAX_RESPONSE_BYTES = 65_536
+MAX_RESPONSE_BYTES = 1_048_576
 
 type JsonObject = dict[str, object]
 
@@ -32,7 +32,11 @@ class DaemonClient:
             "method": method,
             "params": params or {},
         }
-        encoded_request = json.dumps(request, allow_nan=False).encode("utf-8") + b"\n"
+        encoded_request = (
+            json.dumps(request, allow_nan=False, ensure_ascii=False).encode("utf-8") + b"\n"
+        )
+        if len(encoded_request) > 8192:
+            raise DaemonError("Request exceeds daemon's 8192-byte limit; shorten the note/text.")
 
         try:
             with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:

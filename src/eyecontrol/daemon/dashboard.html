@@ -9,7 +9,7 @@
 </head>
 <body>
   <header><span class="eyebrow">BOB MADE HANDS-FREE</span><h1>Your voice. Your intent. Bob builds.</h1>
-    <p>Speak a task, review it, then blink to approve. No typing required.</p>
+    <p>Turn to steer. Open and close your mouth to click. Stop recording to send your task to Bob automatically.</p>
     <div class="badges"><span id="connection">Connecting...</span><span id="mode">Daemon</span>
       <span id="calibration">Calibration</span><span id="tracking">Tracking</span></div>
   </header>
@@ -18,37 +18,53 @@
       <h2>Control desk</h2>
       <div class="button-grid">
         <button data-action="record" id="record">Start recording<span>Speak, then select again to stop</span></button>
-        <button data-action="pause" class="danger">Pause / cancel<span>Pending tasks cancelled; running Bob may finish</span></button>
+        <button data-action="pause" class="danger">Pause / cancel<span>Cancel Bob; in-flight OS input may finish</span></button>
         <button data-action="resume">Resume<span>Return to cursor mode</span></button>
+        <button data-action="tracking_on">Tracking on<span>Explicitly enable head steering</span></button>
+        <button data-action="tracking_off">Tracking off<span>Explicitly disable head steering</span></button>
+        <button data-action="recenter_tracking">Recenter head<span>Face forward, hold still for one second</span></button>
       </div>
       <label><input id="dwell" type="checkbox"> Enable 1.5-second pointer dwell on buttons</label>
-      <p class="muted">Dwell uses the actual mouse pointer. With --dry-run, gaze will not move it.
-        Move off a button to re-arm it. Approval is always a physical blink.</p>
+      <p class="muted">Dwell uses the actual mouse pointer. With --dry-run, head steering will not move it.
+        Move off a button to re-arm it. Bob commands run without a separate approval.</p>
       <p id="error" role="alert"></p>
     </section>
     <section class="panel" aria-live="polite">
       <div class="eyebrow" id="stage">READY</div><h2 id="message">Waiting for the daemon...</h2>
-      <p id="approval">Recording: close eyes about 2 seconds and reopen. Approval: about 1 second.
+      <p id="approval">Recording: close eyes about 2 seconds and reopen. Commands send automatically.
         Hold 3 seconds to pause.</p>
       <h3>Recognized request</h3><p id="transcript" class="transcript">No request yet.</p>
     </section>
     <section class="panel">
-      <h2>Give Bob a task</h2><p>Choose a task below. Bob will wait for your blink before running.</p>
+      <h2>Give Bob a task</h2><p>Choose a task below to run it immediately. Bob can see screen context while working.</p>
       <div class="button-grid">
         <button data-action="explain">Explain sorter<span>Read code and explain edge cases</span></button>
         <button data-action="tests">Improve tests<span>Write missing tests in demo/</span></button>
         <button data-action="review">Review demo<span>Inspect files and recommend next steps</span></button>
       </div>
     </section>
-    <section class="panel"><h2>Bob's result</h2>
+    <section class="panel response-panel"><h2>Bob's response &amp; learning desk</h2>
+      <div class="view-tabs" role="tablist" aria-label="Learning desk">
+        <button id="response-tab" role="tab" aria-selected="true" aria-controls="response-view">Bob's response</button>
+        <button id="notes-tab" role="tab" aria-selected="false" aria-controls="notes-view">Saved notes <span id="notes-count">0</span></button>
+      </div>
+      <div id="response-view" role="tabpanel" aria-labelledby="response-tab">
+      <p id="tool-calls" class="muted">Tool calls: not reported yet</p>
       <pre id="result">The final answer will appear here after Bob returns.</pre>
       <h3>Observed demo file changes</h3><ul id="files"><li>No changes observed yet.</li></ul>
       <p class="muted">Compared before/after Bob in demo/ only. Changes may come from other processes.
         File changes and a successful CLI exit do not prove tests pass.</p>
+      </div>
+      <div id="notes-view" role="tabpanel" aria-labelledby="notes-tab" hidden>
+        <p class="muted">Saved only when you ask. Notes remain local across restarts.</p>
+        <div id="notes-list"><p>No saved notes yet. Ask Bob to read a public webpage, teach you the topic, and save notes.</p></div>
+      </div>
     </section>
     <section class="panel"><h2>Activity</h2><ol id="events"></ol></section>
   </main>
   <footer>Local dashboard. Transcripts/results stay in memory until restart and are visible here.
-    No audio/video saved. Bob may send task text to its configured provider.</footer>
+    Notes are saved locally only on request. Screen images refresh every 2s while Bob works;
+    the latest frame stays in session memory and may be sent to Bob's provider. No audio/video files saved.
+    Public webpage requests contact the site; Bob may send task text to its configured provider.</footer>
 </body>
 </html>
