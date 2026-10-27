@@ -90,7 +90,7 @@ Ordinary motion, winks during approval, and head gestures during recording must
 not approve or switch apps. Then test one real app/tab operation in a safe
 browser window with dry-run disabled. For screenshot rehearsal, hide sensitive
 content, grant Screen Recording, explicitly request capture and verify Bob
-receives an image. None of these live checks was performed by the assistant.
+receives an image. These checks have not been live-verified.
 
 Start with `uv run python scripts/run_daemon.py --dry-run --enable-voice --dashboard`.
 Open the full token-bearing dashboard URL printed by the daemon. Select
@@ -325,9 +325,9 @@ edit remains blocked.
 
 Bob Shell's editing tools require absolute paths, and its mode restriction
 matches those paths without converting them to workspace-relative paths.
-The demo mode therefore allows both `demo/...` and the exact absolute prefix
-`/Users/sunayhegde/Bob-Hackathon/demo/...`. If moving or cloning the repository
-elsewhere, update that exact prefix in `.bob/custom_modes.yaml` (escaping regex
+The demo mode therefore allows both `demo/...` and the absolute path for this
+checkout's `demo/...` directory. If moving or cloning the repository elsewhere,
+update the checkout-specific prefix in `.bob/custom_modes.yaml` (escaping regex
 metacharacters), rather than allowing arbitrary absolute paths ending in `demo/`.
 Traversal, hidden paths, models, and secret directories remain excluded.
 

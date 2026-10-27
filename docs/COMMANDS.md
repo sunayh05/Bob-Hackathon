@@ -261,6 +261,6 @@ Start recording, say one request, stop, review transcript, then blink to approve
 - “Command, capture a screenshot and describe what is visible.”
 - “Command, switch back to Visual Studio Code.”
 
-No navigation has been live-verified by the assistant. Test dry-run first, then
+Navigation has not been live-verified. Test dry-run first, then
 one harmless app/tab action at a time with real input enabled. Test winks, gaze
 toggle, app switch, pause and natural movement rejection before relying on them.

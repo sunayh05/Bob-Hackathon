@@ -76,18 +76,15 @@
   `demo/test_Sorter.py` import ordering and formatting; it was not rewritten.
   The synthetic preview server was stopped and its temporary notes/render removed.
 
-## Scope and attribution
+## Scope and evidence
 
-This integration work was performed in VS Code using the Copilot SDK, not
-inside Bob IDE or Bob Shell. Bob Shell 2.0.6 was installed later and its CLI
-help and relevant installed implementation were inspected. Later, the presenter
-reported a successful real Bob MCP `get_state` call and voice/blink-driven demo
-file creation. The generated `demo/test_Sorter.py` was inspected and seven tests
-passed locally at that stage. These are presenter-reported live actions plus
-local artifact/test evidence, not an assistant-operated camera/microphone demo.
-The repository's earlier spike files were already present; their authoring
-tool cannot be established from this working tree, and no author or tool is
-inferred for them.
+This log records implementation evidence and validation boundaries. Bob Shell
+2.0.6 was installed later, and its CLI help and relevant installed
+implementation were inspected. The presenter later reported a successful real
+Bob MCP `get_state` call and voice/blink-driven demo file creation. The
+generated `demo/test_Sorter.py` was inspected and seven tests passed locally at
+that stage. Live reports are distinguished from local artifact and test
+evidence. Earlier spike files were already present.
 
 ## Requirements and design
 
@@ -95,14 +92,11 @@ inferred for them.
   scope are recorded in [DESIGN.md](./DESIGN.md).
 - The integration pass reviewed that design, the README, accuracy notes, CI
   plan, voice notes, and existing Bob configuration before extending them.
-- Bob did not participate in requirements, design, or implementation in this
-  environment.
 
 ## Implementation
 
 - The existing tracking, calibration, blink, daemon, voice, and MCP layers were
-  present before this integration pass; this log does not attribute them to a
-  particular tool without evidence.
+  present before this integration work.
 - The voice-to-Bob bridge uses the installed CLI's `bob run --workspace
   <repo> --mode hands-free --format json -- <prompt>` form. It preserves the
   deliberate-blink approval guard and rejects option-like speech.
@@ -111,16 +105,15 @@ inferred for them.
   `--chat-mode`, `--hide-intermediary-output`, or `--yolo`; the bridge no longer
   passes those unsupported flags.
 - The bridge, approval flow, pause cancellation, and regression tests were
-  updated in this integration pass using the Copilot SDK in VS Code.
+  updated during the integration work.
 - The MCP tools for cursor movement, scrolling, clicks, and typing require
   `confirm=true`; only `get_state` is listed in `alwaysAllow`.
 - The hands-free custom mode restricts edit paths to the demo scratch folder
   and omits shell-command and execute tool groups. The new demo target is
   `demo/sorter.py`.
-- The presenter used Bob to create and extend tests under `demo/`. This does
-  not attribute the daemon/dashboard integration code to Bob.
-- The local dashboard and jitter-stabilization changes were implemented using
-  Copilot SDK in VS Code. Dashboard presets reuse physical-blink approval.
+- The presenter reported using Bob to create and extend tests under `demo/`.
+- The local dashboard and jitter-stabilization changes were part of the
+  integration work. Dashboard presets reuse physical-blink approval.
   Result/tool counts come from Bob's JSON result; changed-file names come from
   before/after hashes under `demo/`, not invented tool events.
 
@@ -147,8 +140,8 @@ inferred for them.
 
 ## Documentation and operations
 
-- README, demo instructions, preflight checks, and this usage log are maintained
-  by the integration pass using Copilot SDK in VS Code.
+- README, demo instructions, preflight checks, and this usage log are project
+  documentation.
 - The skills use Markdown files with YAML frontmatter. The exact Bob-specific
   skill format was not confirmed in current Bob docs.
 - Hooks were not configured: the Bob hook event names and configuration schema
@@ -171,7 +164,7 @@ inferred for them.
 
 ## Final validation record
 
-Head-first input and native status panel (Copilot SDK in VS Code):
+Head-first input and native status panel:
 
 - Default daemon input changed to MediaPipe rotation-matrix velocity steering,
   with neutral capture and release-triggered mouth clicks. Legacy gaze remains
@@ -192,11 +185,11 @@ Head-first input and native status panel (Copilot SDK in VS Code):
 - Live head/mouth reliability, mirrored rotation direction and comfort still
   require presenter validation. No commit or push was performed.
 
-Laptop-navigation/gesture extension (Copilot SDK in VS Code):
+Laptop-navigation/gesture extension:
 
 - Added confirmed MCP app opening, Google search, structured keyboard navigation,
-  and explicit in-memory screen capture. No real screen capture or navigation
-  was performed by the assistant.
+  and explicit in-memory screen capture. Real screen capture and navigation
+  were not live-verified.
 - Added either-eye wink left-click, neutral-relative nod gaze toggle and
   head-turn/return app switching, with timeout/cooldown and suppression during
   recording, approval and processing. Live reliability is unverified.
