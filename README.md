@@ -1,4 +1,4 @@
-# Bob made this
+# Bob 
 
 Hands-Free Bob lets you control your Mac and send coding requests with head
 gestures and voice.
